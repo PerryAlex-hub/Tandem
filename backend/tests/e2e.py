@@ -1,0 +1,303 @@
+"""End-to-end check of the Tandem backend against the live stack.
+
+Messages are collected per socket in the background rather than read in a
+fixed order: personal replies are written straight to the socket while
+broadcasts round-trip through Redis, so the two interleave nondeterministically.
+Assertions therefore wait for "a frame of this type satisfying this predicate".
+"""
+import asyncio, base64, json, sys
+import httpx, websockets
+from pycrdt import Doc, Text
+
+API = "http://127.0.0.1:8000"
+WS = "ws://127.0.0.1:8000"
+ok = fail = 0
+failures = []
+
+def check(label, cond, extra=""):
+    global ok, fail
+    if cond:
+        ok += 1; print(f"  PASS  {label}" + (f"  [{extra}]" if extra else ""))
+    else:
+        fail += 1; failures.append(label); print(f"  FAIL  {label}  [{extra}]")
+
+
+class Sock:
+    """A websocket whose frames are drained into a list as they arrive."""
+    def __init__(self, ws, name):
+        self.ws, self.name, self.frames = ws, name, []
+        self._task = asyncio.create_task(self._drain())
+
+    async def _drain(self):
+        try:
+            async for raw in self.ws:
+                self.frames.append(json.loads(raw))
+        except Exception:
+            pass
+
+    async def send(self, obj):
+        await self.ws.send(obj if isinstance(obj, str) else json.dumps(obj))
+
+    async def wait(self, mtype, pred=None, timeout=20):
+        """Wait for a frame of mtype (optionally matching pred) and return it."""
+        deadline = asyncio.get_event_loop().time() + timeout
+        seen = 0
+        while asyncio.get_event_loop().time() < deadline:
+            while seen < len(self.frames):
+                f = self.frames[seen]; seen += 1
+                if f.get("type") == mtype and (pred is None or pred(f)):
+                    return f
+            await asyncio.sleep(0.05)
+        return None
+
+    def types(self):
+        return [f["type"] for f in self.frames]
+
+    def close(self):
+        self._task.cancel()
+
+
+async def open_sock(code, token, name):
+    ws = await websockets.connect(f"{WS}/ws/{code}?token={token}")
+    s = Sock(ws, name)
+    await s.wait("presence_state", timeout=15)
+    return ws, s
+
+
+async def main():
+    async with httpx.AsyncClient(timeout=120.0) as c:
+        print("\n== rooms ==")
+        r = await c.post(f"{API}/rooms/")
+        check("create room", r.status_code == 201, f"{r.status_code} {r.json().get('code')}")
+        code = r.json()["code"]
+        check("code uses unambiguous charset", all(ch in "BCDFGHJKLMNPQRSTVWXYZ23456789" for ch in code), code)
+        check("lookup is case-insensitive", (await c.get(f"{API}/rooms/{code.lower()}")).status_code == 200)
+        check("unknown room 404s", (await c.get(f"{API}/rooms/ZZZZZZ")).status_code == 404)
+
+        r = await c.get(f"{API}/rooms/{code}")
+        d = r.json()
+        check("room detail shape", {"participants","online","current_problem"} <= set(d), sorted(d)[:6])
+
+        print("\n== join ==")
+        ada = (await c.post(f"{API}/rooms/{code}/join", json={"display_name":"Ada"})).json()
+        grace = (await c.post(f"{API}/rooms/{code}/join", json={"display_name":"Grace"})).json()
+        tok_a, tok_g = ada["token"], grace["token"]
+        check("join returns a token", bool(tok_a) and bool(tok_g))
+        check("empty name rejected", (await c.post(f"{API}/rooms/{code}/join", json={"display_name":""})).status_code == 422)
+        check("50+ char name rejected", (await c.post(f"{API}/rooms/{code}/join", json={"display_name":"x"*51})).status_code == 422)
+
+        print("\n== token security ==")
+        other = (await c.post(f"{API}/rooms/")).json()["code"]
+        async def refused(url):
+            try:
+                async with websockets.connect(url): return False
+            except Exception: return True
+        check("no token refused", await refused(f"{WS}/ws/{code}"))
+        check("garbage token refused", await refused(f"{WS}/ws/{code}?token=abc.def"))
+        check("tampered signature refused", await refused(f"{WS}/ws/{code}?token={tok_a[:-3]}xyz"))
+        check("token replayed on another room refused", await refused(f"{WS}/ws/{other}?token={tok_a}"))
+
+        print("\n== websocket handshake ==")
+        wsa, A = await open_sock(code, tok_a, "Ada")
+        check("handshake frames in order", A.types()[:4] == ["connected","editor_sync","whiteboard_sync","presence_state"], A.types()[:4])
+        check("identity echoed by server", A.frames[0]["payload"]["display_name"] == "Ada")
+        ps = await A.wait("presence_state")
+        check("presence_state lists Ada", [p["display_name"] for p in ps["payload"]["participants"]] == ["Ada"])
+
+        wsg, G = await open_sock(code, tok_g, "Grace")
+        ev = await A.wait("presence", lambda f: f["payload"]["display_name"] == "Grace")
+        check("Ada sees Grace join", ev is not None)
+        check("roster has both", ev and len(ev["payload"]["participants"]) == 2,
+              ev and [p["display_name"] for p in ev["payload"]["participants"]])
+
+        print("\n== forged messages are never relayed ==")
+        for forged in ["set_problem", "submission_result", "run_result", "presence", "editor_sync"]:
+            await G.send({"type": forged, "payload": {"title": "HACKED"}})
+            e = await G.wait("error", lambda f: forged in f["payload"]["detail"], timeout=10)
+            check(f"{forged} forgery rejected", e is not None)
+        check("Ada never saw a forged frame",
+              not any(f["type"] in ("set_problem","submission_result","run_result") for f in A.frames),
+              [t for t in A.types() if t in ("set_problem","submission_result","run_result")])
+
+        print("\n== malformed input ==")
+        await G.send({"type":"editor_update","payload":{"update":"!!!not base64!!!"}})
+        check("bad base64 rejected", await G.wait("error", lambda f: "base64" in f["payload"]["detail"], timeout=10) is not None)
+        await G.send("not json at all")
+        check("non-json rejected", await G.wait("error", lambda f: "JSON" in f["payload"]["detail"], timeout=10) is not None)
+        await G.send({"type":"chat","payload":{"text":"   "}})
+        check("blank chat rejected", await G.wait("error", lambda f: "empty" in f["payload"]["detail"].lower(), timeout=10) is not None)
+        await G.send({"type":"chat","payload":"a string"})
+        check("non-object payload rejected", await G.wait("error", lambda f: "object" in f["payload"]["detail"], timeout=10) is not None)
+
+        print("\n== identity stamping ==")
+        await G.send({"type":"chat","payload":{"text":"hello room","display_name":"IMPOSTOR","participant_id":"fake"}})
+        m = await A.wait("chat")
+        check("chat relayed to Ada", m is not None and m["payload"]["text"] == "hello room")
+        check("server overrode spoofed name", m and m["payload"]["display_name"] == "Grace", m and m["payload"]["display_name"])
+        check("server overrode spoofed id", m and m["payload"]["participant_id"] == grace["participant"]["id"])
+        await G.send({"type":"cursor","payload":{"anchor":5,"head":9}})
+        cur = await A.wait("cursor")
+        check("cursor relayed with identity", cur and cur["payload"]["display_name"] == "Grace" and cur["payload"]["anchor"] == 5)
+
+        print("\n== CRDT editor sync ==")
+        doc = Doc(); doc.get("content", type=Text)
+        doc.apply_update(base64.b64decode(A.frames[1]["payload"]["update"]))
+        doc["content"] += "class Solution:\n    pass"
+        await G.send({"type":"editor_update","payload":{"update": base64.b64encode(doc.get_update()).decode()}})
+        got = await A.wait("editor_update")
+        check("editor update relayed", got is not None)
+        if got:
+            mirror = Doc(); mirror.get("content", type=Text)
+            mirror.apply_update(base64.b64decode(got["payload"]["update"]))
+            check("text converged on the other client", "class Solution" in str(mirror["content"]), repr(str(mirror["content"]))[:45])
+            check("sender attributed", got["payload"]["from"] == grace["participant"]["id"])
+
+        print("\n== CRDT whiteboard sync ==")
+        from pycrdt import Map
+        bd = Doc(); bd.get("objects", type=Map)
+        bd.apply_update(base64.b64decode(A.frames[2]["payload"]["update"]))
+        bd["objects"]["shape-1"] = json.dumps({"kind":"rect","x":10})
+        await G.send({"type":"whiteboard_update","payload":{"update": base64.b64encode(bd.get_update()).decode()}})
+        wb = await A.wait("whiteboard_update")
+        check("whiteboard update relayed", wb is not None)
+        if wb:
+            m2 = Doc(); m2.get("objects", type=Map)
+            m2.apply_update(base64.b64decode(wb["payload"]["update"]))
+            check("shape converged", "shape-1" in dict(m2["objects"]))
+
+        print("\n== ping ==")
+        await G.send({"type":"ping","payload":{}})
+        check("pong", await G.wait("pong", timeout=10) is not None)
+
+        print("\n== multi-tab presence ==")
+        wsg2, G2 = await open_sock(code, tok_g, "Grace-tab2")
+        online = (await c.get(f"{API}/rooms/{code}/online")).json()
+        grace_row = [p for p in online if p["display_name"] == "Grace"]
+        check("second tab counted, not duplicated", len(grace_row) == 1 and grace_row[0]["connections"] == 2, grace_row)
+        before = len([f for f in A.frames if f["type"]=="presence"])
+        await wsg2.close(); G2.close(); await asyncio.sleep(1.5)
+        after = [f for f in A.frames if f["type"]=="presence"]
+        check("closing one tab fires no leave", len(after) == before, f"{before} -> {len(after)}")
+        online = (await c.get(f"{API}/rooms/{code}/online")).json()
+        check("Grace still online after tab close", any(p["display_name"]=="Grace" for p in online), [p["display_name"] for p in online])
+
+        await wsg.close(); G.close()
+        ev = await A.wait("presence", lambda f: f["payload"]["event"] == "leave")
+        check("last tab closing fires leave", ev is not None)
+        await asyncio.sleep(0.5)
+        online = (await c.get(f"{API}/rooms/{code}/online")).json()
+        check("only Ada online now", [p["display_name"] for p in online] == ["Ada"], [p["display_name"] for p in online])
+
+        print("\n== problems ==")
+        r = await c.get(f"{API}/problems/search?q=two+sum&limit=3")
+        check("search by title", r.status_code==200 and len(r.json())>0, [p["title"] for p in r.json()][:2])
+        check("count easy", (await c.get(f"{API}/problems/count?difficulty=Easy")).json()["total"] > 500)
+        check("bad difficulty 422", (await c.get(f"{API}/problems/search?difficulty=Spicy")).status_code == 422)
+        check("limit capped", (await c.get(f"{API}/problems/search?limit=9999")).status_code == 422)
+        rnd = await c.get(f"{API}/problems/random?difficulty=Easy")
+        check("random problem", rnd.status_code==200 and rnd.json()["difficulty"]=="Easy", rnd.json().get("title") if rnd.status_code==200 else rnd.status_code)
+
+        p1 = (await c.get(f"{API}/problems/1")).json()
+        check("problem 1 is Two Sum", p1["title"] == "Two Sum")
+        check("grading verdict present", p1.get("grading") is not None, p1.get("grading"))
+        check("Two Sum gradable", p1["grading"]["supported"] is True)
+        check("has python3 snippet", any(s["langSlug"]=="python3" for s in p1["code_snippets"]))
+        check("has topic tags", len(p1["topic_tags"]) > 0, [t["name"] for t in p1["topic_tags"]][:3])
+        check("problem 999999 404s", (await c.get(f"{API}/problems/999999")).status_code == 404)
+
+        print("\n== set problem ==")
+        r = await c.post(f"{API}/rooms/{code}/problem", json={"frontend_id": 1})
+        check("set problem", r.status_code == 200)
+        check("set_problem broadcast", await A.wait("set_problem", lambda f: f["payload"]["title"]=="Two Sum") is not None)
+        rd = (await c.get(f"{API}/rooms/{code}")).json()
+        check("room detail carries problem", rd["current_problem"] and rd["current_problem"]["title"]=="Two Sum")
+        check("room detail carries grading", rd["current_problem"]["grading"]["supported"] is True)
+        check("set unknown problem 404s", (await c.post(f"{API}/rooms/{code}/problem", json={"frontend_id": 999999})).status_code == 404)
+
+        print("\n== run ==")
+        r = await c.post(f"{API}/rooms/{code}/run", json={"code":"print(sum([1,2,3]))","language":"python"})
+        check("run python", r.status_code==200 and r.json()["stdout"].strip()=="6", r.json().get("stdout","").strip())
+        check("run_result broadcast", await A.wait("run_result") is not None)
+        r = await c.post(f"{API}/rooms/{code}/run", json={"code":"print(input())","stdin":"hi there"})
+        check("run with stdin", r.json()["stdout"].strip()=="hi there", r.json()["stdout"].strip())
+        r = await c.post(f"{API}/rooms/{code}/run", json={"code":"import sys;sys.stderr.write('oops');exit(3)"})
+        check("stderr and exit code surfaced", "oops" in r.json()["stderr"] and r.json()["exit_code"]==3, (r.json()["stderr"][:20], r.json()["exit_code"]))
+        check("alias python3 works", (await c.post(f"{API}/rooms/{code}/run", json={"code":"print(1)","language":"python3"})).status_code==200)
+        check("unsupported language 400", (await c.post(f"{API}/rooms/{code}/run", json={"code":"x","language":"brainfuck"})).status_code==400)
+        check("uninstalled language 400", (await c.post(f"{API}/rooms/{code}/run", json={"code":"x","language":"rust"})).status_code==400)
+        check("empty code 422", (await c.post(f"{API}/rooms/{code}/run", json={"code":""})).status_code==422)
+        r = await c.post(f"{API}/rooms/{code}/run", json={"code":"while True: pass"})
+        check("infinite loop times out", r.status_code==200 and r.json()["timed_out"] is True, (r.json()["exit_code"], r.json()["signal"]))
+
+        print("\n== submit ==")
+        good = ("class Solution:\n    def twoSum(self, nums, target):\n        seen={}\n"
+                "        for i,n in enumerate(nums):\n            if target-n in seen: return [seen[target-n],i]\n"
+                "            seen[n]=i")
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code": good})).json()
+        check("correct solution graded+passed", res["status"]=="graded" and res["passed"] is True, res["status"])
+        check("every case passed", all(x["passed"] for x in res["results"]), [x["passed"] for x in res["results"]])
+        check("results carry input and expected", res["results"][0]["input"] and res["results"][0]["expected"] is not None, res["results"][0])
+        check("submission_result broadcast", await A.wait("submission_result") is not None)
+
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class Solution:\n    def twoSum(self, nums, target):\n        return [9,9]"})).json()
+        check("wrong answer not passed", res["status"]=="graded" and res["passed"] is False)
+
+        crash = ("class Solution:\n    def twoSum(self, nums, target):\n"
+                 "        if nums[0]==3: raise ValueError('boom')\n        return [0,1]")
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code": crash})).json()
+        check("crash isolated: case 1 still passes", res["results"][0]["passed"] is True, [x["passed"] for x in res["results"]])
+        check("crash reported on its own case", "boom" in (res["results"][1]["error"] or ""), res["results"][1]["error"])
+
+        stray = ("class Solution:\n    def twoSum(self, nums, target):\n        print('debug', nums)\n        seen={}\n"
+                 "        for i,n in enumerate(nums):\n            if target-n in seen: return [seen[target-n],i]\n"
+                 "            seen[n]=i")
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code": stray})).json()
+        check("stray print does not break grading", res["passed"] is True, res["status"])
+        check("stray print captured as stdout", "debug" in (res.get("stdout") or ""), (res.get("stdout") or "")[:30])
+
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class Solution:\n    def twoSum(self, nums, target)\n        return 1"})).json()
+        check("syntax error -> failed", res["status"]=="failed", res["status"])
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class Solution:\n    def twoSum(self, nums, target):\n        while True: pass"})).json()
+        check("infinite loop -> failed", res["status"]=="failed", str(res.get("detail"))[:50])
+        res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class Solution:\n    def twoSum(self, n, t):\n        return object()"})).json()
+        check("unserialisable return handled", res["status"]=="graded" and not res["passed"], res["results"][0]["error"])
+
+        print("\n== submit guards ==")
+        fresh = (await c.post(f"{API}/rooms/")).json()["code"]
+        check("submit with no problem 400s", (await c.post(f"{API}/rooms/{fresh}/submit", json={"code":"x"})).status_code == 400)
+
+        print("\n== ungradable problem steers to Run ==")
+        lru = await c.get(f"{API}/problems/146")
+        if lru.status_code == 200:
+            g = lru.json()["grading"]
+            check("LRU Cache flagged ungradable", g["supported"] is False, (g["reason"] or "")[:65])
+            await c.post(f"{API}/rooms/{code}/problem", json={"frontend_id": 146})
+            res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class LRUCache: pass"})).json()
+            check("submit returns unsupported", res["status"]=="unsupported", res["status"])
+            check("unsupported says why", bool(res.get("detail")), (res.get("detail") or "")[:60])
+        else:
+            check("fetch problem 146", False, lru.status_code)
+
+        print("\n== persistence across reconnect ==")
+        await wsa.close(); A.close(); await asyncio.sleep(1.5)
+        wsa2, A2 = await open_sock(code, tok_a, "Ada-again")
+        dd = Doc(); dd.get("content", type=Text)
+        dd.apply_update(base64.b64decode(A2.frames[1]["payload"]["update"]))
+        check("editor text survived full disconnect", "class Solution" in str(dd["content"]), repr(str(dd["content"]))[:45])
+        bb = Doc(); bb.get("objects", type=Map)
+        bb.apply_update(base64.b64decode(A2.frames[2]["payload"]["update"]))
+        check("whiteboard survived full disconnect", "shape-1" in dict(bb["objects"]), list(dict(bb["objects"]))[:3])
+        await wsa2.close(); A2.close()
+
+        print("\n== meta ==")
+        h = (await c.get(f"{API}/health")).json()
+        check("health ok", h["status"]=="ok", h["checks"])
+        check("languages lists python", "python" in (await c.get(f"{API}/languages")).json()["languages"])
+
+    print(f"\n{'='*62}\n  {ok} passed, {fail} failed")
+    if failures:
+        for f in failures: print(f"    - {f}")
+    print('='*62)
+    return 1 if fail else 0
+
+sys.exit(asyncio.run(main()))

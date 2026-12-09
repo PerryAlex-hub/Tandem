@@ -87,9 +87,13 @@ async def room_websocket(
 
     await manager.connect(room_code, websocket)
     try:
+        # Register before sending the initial state, so the roster this client
+        # receives includes this client. The other order left the first person
+        # in a room looking at an empty participant list.
+        sockets_open = await presence.add_connection(room_code, participant_id, display_name)
+
         await _send_initial_state(websocket, room_code, participant_id, display_name, db)
 
-        sockets_open = await presence.add_connection(room_code, participant_id, display_name)
         if sockets_open == 1:
             # Only announce the first tab, so reconnects do not spam the room.
             await _broadcast_presence(room_code, "join", participant_id, display_name)
