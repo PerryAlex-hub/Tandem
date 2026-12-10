@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     # SQLAlchemy statement logging. Handy while learning, noisy otherwise.
     db_echo: bool = False
 
+    # Connection pooling. Neon drops idle connections, so these keep the pool
+    # from handing out dead ones. See app/db/session.py.
+    db_pool_recycle_seconds: int = 240
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+
     # How long a submission/run may occupy Piston, in milliseconds.
     execution_timeout_ms: int = 8000
 

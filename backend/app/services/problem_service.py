@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.redis_client import redis_client
 from app.models.problem import Problem
 from app.models.problem_catalog import ProblemCatalog
 from app.schemas.problem import ProblemOut
@@ -33,6 +34,46 @@ def problem_to_schema(problem: Problem) -> ProblemOut:
 
     out = ProblemOut.model_validate(problem)
     out.grading = GradingSupport(**describe_grading(problem))
+    return out
+
+
+# Problems never change once fetched, so a cached copy can never go stale.
+# A day keeps the key from living forever if the schema is reshaped.
+PROBLEM_CACHE_TTL_SECONDS = 24 * 60 * 60
+
+
+def _problem_cache_key(frontend_id: int) -> str:
+    return f"problem:out:{frontend_id}"
+
+
+async def get_problem_out(db: AsyncSession, frontend_id: int) -> ProblemOut | None:
+    """The serialised problem, served from Redis when possible.
+
+    Postgres already caches problem bodies, but it is in another region: a
+    read costs roughly 250ms of network for each round trip it takes, and
+    opening a problem was measured at 2-5 seconds. Redis is local, so a hit
+    here is sub-millisecond. The work this skips is pure reference data, which
+    is why caching it needs no invalidation.
+    """
+    key = _problem_cache_key(frontend_id)
+
+    try:
+        raw = await redis_client.get(key)
+        if raw is not None:
+            return ProblemOut.model_validate_json(raw)
+    except Exception:
+        # A cache is never a reason to fail a request.
+        logger.warning("Could not read problem %s from cache", frontend_id, exc_info=True)
+
+    problem = await get_problem(db, frontend_id)
+    if problem is None:
+        return None
+
+    out = problem_to_schema(problem)
+    try:
+        await redis_client.set(key, out.model_dump_json(), ex=PROBLEM_CACHE_TTL_SECONDS)
+    except Exception:
+        logger.warning("Could not cache problem %s", frontend_id, exc_info=True)
     return out
 
 

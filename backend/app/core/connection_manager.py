@@ -39,8 +39,13 @@ class ConnectionManager:
         self._listen_tasks: dict[str, asyncio.Task] = {}
         self._pubsubs: dict[str, PubSub] = {}
 
-    async def connect(self, room_code: str, websocket: WebSocket) -> None:
-        await websocket.accept()
+    async def register(self, room_code: str, websocket: WebSocket) -> None:
+        """Start fanning out to an already-accepted socket.
+
+        The route accepts the handshake itself, so that it can be accepted
+        before the slow validation work and so that rejections can carry a real
+        close code. This method only takes over the fan-out bookkeeping.
+        """
         is_new_room = room_code not in self.active_connections
         self.active_connections.setdefault(room_code, set()).add(websocket)
 
@@ -53,7 +58,7 @@ class ConnectionManager:
             self._pubsubs[room_code] = pubsub
             self._listen_tasks[room_code] = asyncio.create_task(self._listen(room_code, pubsub))
 
-    async def disconnect(self, room_code: str, websocket: WebSocket) -> None:
+    async def unregister(self, room_code: str, websocket: WebSocket) -> None:
         connections = self.active_connections.get(room_code)
         if not connections:
             return
@@ -151,7 +156,7 @@ class ConnectionManager:
         for connection, result in zip(connections, results):
             if isinstance(result, Exception):
                 logger.debug("Pruning a socket that failed to receive", exc_info=result)
-                await self.disconnect(room_code, connection)
+                await self.unregister(room_code, connection)
 
 
 manager = ConnectionManager()

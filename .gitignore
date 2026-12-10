@@ -14,10 +14,12 @@ env/
 .env.*
 !.env.example
 
-# Node / Next.js (frontend, added later)
+# Node / frontend
 node_modules/
 .next/
 out/
+dist/
+.vite/
 
 # Editor / OS
 .vscode/

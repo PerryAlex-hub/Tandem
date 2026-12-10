@@ -61,6 +61,17 @@ async def room_websocket(
 ):
     room_code = room_code.upper()
 
+    # Accept first, before anything slow and before anything that can fail.
+    #
+    # Two separate problems came from accepting late. The handshake used to sit
+    # behind two round trips to a remote Postgres, so several seconds passed
+    # between clicking "join" and the room appearing. And a close() issued
+    # *before* accept() is delivered to the browser as a plain HTTP 403, which
+    # discards the application close code: the client saw a generic 1006 and
+    # retried forever instead of reporting a bad token. After accept(), the
+    # code arrives intact and the client can tell the cases apart.
+    await websocket.accept()
+
     try:
         participant_id = read_participant_token(token, room_code)
     except InvalidToken as exc:
@@ -68,24 +79,30 @@ async def room_websocket(
         await websocket.close(code=CLOSE_BAD_TOKEN)
         return
 
-    room = (await db.execute(select(Room).where(Room.code == room_code))).scalar_one_or_none()
-    if room is None:
-        await websocket.close(code=CLOSE_UNKNOWN_ROOM)
-        return
-
-    participant = (
-        await db.execute(select(Participant).where(Participant.id == participant_id))
+    # One round trip rather than two. The join also enforces the membership
+    # rule directly: a valid signature is not enough on its own, the
+    # participant row has to belong to the room being opened.
+    row = (
+        await db.execute(
+            select(Participant)
+            .join(Room, Room.id == Participant.room_id)
+            .where(Participant.id == participant_id, Room.code == room_code)
+        )
     ).scalar_one_or_none()
 
-    # A valid signature is not enough on its own: the participant row has to
-    # actually belong to the room being opened.
-    if participant is None or participant.room_id != room.id:
-        await websocket.close(code=CLOSE_NOT_A_MEMBER)
+    if row is None:
+        # Tell "no such room" apart from "not your room" only on this cold
+        # path, where the extra query costs nothing that matters.
+        room_exists = await db.scalar(select(Room.id).where(Room.code == room_code))
+        await websocket.close(
+            code=CLOSE_UNKNOWN_ROOM if room_exists is None else CLOSE_NOT_A_MEMBER
+        )
         return
 
+    participant = row
     display_name = participant.display_name
 
-    await manager.connect(room_code, websocket)
+    await manager.register(room_code, websocket)
     try:
         # Register before sending the initial state, so the roster this client
         # receives includes this client. The other order left the first person
@@ -106,7 +123,7 @@ async def room_websocket(
     finally:
         # Runs however the socket ended, so neither the connection nor its
         # Redis listener nor its presence entry can leak.
-        await manager.disconnect(room_code, websocket)
+        await manager.unregister(room_code, websocket)
         remaining = await presence.remove_connection(room_code, participant_id)
         if remaining == 0:
             await _broadcast_presence(room_code, "leave", participant_id, display_name)
@@ -178,6 +195,14 @@ async def _receive_loop(
         try:
             data = await websocket.receive_json()
         except WebSocketDisconnect:
+            raise
+        except RuntimeError as exc:
+            # Starlette raises a bare RuntimeError, not WebSocketDisconnect,
+            # when the peer has already gone away before this read. Treating it
+            # as anything other than a normal disconnect logged a full
+            # traceback every single time a tab was closed.
+            if "disconnect" in str(exc).lower() or "not connected" in str(exc).lower():
+                raise WebSocketDisconnect(code=1006) from exc
             raise
         except ValueError:
             await manager.send_personal(websocket, _error("Message was not valid JSON"))

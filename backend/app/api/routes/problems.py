@@ -5,7 +5,7 @@ from app.db.session import get_db
 from app.schemas.problem import ProblemOut
 from app.schemas.problem_catalog import ProblemCatalogOut
 from app.services.problem_catalog_service import count_problems, random_problem, search_problems
-from app.services.problem_service import get_problem, problem_to_schema
+from app.services.problem_service import get_problem, get_problem_out, problem_to_schema
 
 router = APIRouter(prefix="/problems", tags=["problems"])
 
@@ -60,20 +60,20 @@ async def random_problem_endpoint(
             detail="No problems in the catalog. Has the seed script been run?",
         )
 
-    problem = await get_problem(db, entry.frontend_id)
+    problem = await get_problem_out(db, entry.frontend_id)
     if problem is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Problem could not be loaded"
         )
-    return problem_to_schema(problem)
+    return problem
 
 
 @router.get("/{frontend_id}", response_model=ProblemOut)
 async def get_problem_endpoint(frontend_id: int, db: AsyncSession = Depends(get_db)):
     """The full problem: description, examples, starter code per language."""
-    problem = await get_problem(db, frontend_id)
+    problem = await get_problem_out(db, frontend_id)
     if problem is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found"
         )
-    return problem_to_schema(problem)
+    return problem

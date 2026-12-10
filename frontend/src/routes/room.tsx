@@ -1,0 +1,531 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ApiError, api } from "../lib/api";
+import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from "../lib/session";
+import { useRoomSocket } from "../hooks/useRoomSocket";
+import type { Problem } from "../lib/types";
+import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
+import { Split } from "../components/ui/Split";
+import { BoltIcon, PlayIcon } from "../components/ui/icons";
+import { TopBar } from "../components/shell/TopBar";
+import { StatusBar } from "../components/shell/StatusBar";
+import { Wordmark } from "../components/shell/Wordmark";
+import { ProblemPane } from "../components/problem/ProblemPane";
+import { ProblemPicker } from "../components/problem/ProblemPicker";
+import { CodeEditor } from "../components/workspace/CodeEditor";
+import { RunOutput, SubmissionOutput } from "../components/workspace/ConsolePane";
+import { Whiteboard } from "../components/board/Whiteboard";
+import { ChatPane } from "../components/presence/ChatPane";
+import "./room.css";
+
+type ConsoleTab = "run" | "tests";
+type SideTab = "board" | "chat";
+
+export function RoomPage() {
+  const { code } = useParams({ from: "/r/$code" });
+  const roomCode = code.toUpperCase();
+  const [seat, setSeat] = useState(() => readSeat(roomCode));
+
+  // Without a seat for this room, the join gate runs first. This is the case
+  // when someone opens a shared link cold.
+  if (!seat) {
+    return <JoinGate roomCode={roomCode} onSeated={setSeat} />;
+  }
+
+  return (
+    <RoomWorkspace
+      roomCode={roomCode}
+      token={seat.token}
+      selfId={seat.participant.id}
+      onEvicted={() => {
+        clearSeat(roomCode);
+        setSeat(null);
+      }}
+    />
+  );
+}
+
+/* ── Join gate ───────────────────────────────────────────────────────────── */
+
+function JoinGate({
+  roomCode,
+  onSeated,
+}: {
+  roomCode: string;
+  onSeated: (seat: ReturnType<typeof readSeat>) => void;
+}) {
+  const navigate = useNavigate();
+  const [name, setName] = useState(readRememberedName);
+  const [error, setError] = useState<string | null>(null);
+
+  // Confirm the room exists before asking for a name, so a dead link fails
+  // immediately rather than after someone has typed.
+  const room = useQuery({
+    queryKey: ["room", roomCode, "exists"],
+    queryFn: () => api.getRoom(roomCode),
+    retry: false,
+  });
+
+  const join = useMutation({
+    mutationFn: (displayName: string) => api.joinRoom(roomCode, displayName),
+    onSuccess: (response) => {
+      rememberName(name);
+      const seat = { token: response.token, participant: response.participant, roomCode: response.room_code };
+      writeSeat(seat);
+      onSeated(seat);
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : "Could not join."),
+  });
+
+  const missing = room.isError && room.error instanceof ApiError && room.error.status === 404;
+
+  return (
+    <div className="gate dotgrid">
+      <div className="gate__card">
+        <div className="gate__head hair-b">
+          <Wordmark />
+        </div>
+
+        <div className="gate__body">
+          {room.isLoading ? (
+            <div className="gate__loading">
+              <Spinner />
+              <Label>Looking up the room</Label>
+            </div>
+          ) : missing ? (
+            <>
+              <p className="gate__eyebrow label">Room not found</p>
+              <h1 className="gate__title">{roomCode}</h1>
+              <p className="gate__body-text">
+                That room does not exist, or it was never created. Check the code and try again.
+              </p>
+              <Button variant="primary" onClick={() => navigate({ to: "/" })}>
+                Back to start
+              </Button>
+            </>
+          ) : room.isError ? (
+            <>
+              <p className="gate__eyebrow label">Cannot reach the backend</p>
+              <p className="gate__body-text">{(room.error as Error).message}</p>
+              <Button onClick={() => room.refetch()}>Try again</Button>
+            </>
+          ) : (
+            <>
+              <p className="gate__eyebrow label">Joining room</p>
+              <h1 className="gate__title">{roomCode}</h1>
+              <p className="gate__body-text">
+                {room.data?.online.length
+                  ? `${room.data.online.map((p) => p.display_name).join(", ")} ${room.data.online.length === 1 ? "is" : "are"} already here.`
+                  : "You will be the first one in."}
+              </p>
+
+              <form
+                className="gate__form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const trimmed = name.trim();
+                  if (!trimmed) return setError("Enter a display name.");
+                  setError(null);
+                  join.mutate(trimmed);
+                }}
+              >
+                <Field label="Display name" invalid={Boolean(error)} hint={error ?? undefined}>
+                  <Input
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      setError(null);
+                    }}
+                    maxLength={50}
+                    placeholder="Ada"
+                    autoFocus
+                    autoComplete="nickname"
+                  />
+                </Field>
+                <Button variant="primary" type="submit" loading={join.isPending}>
+                  Take a seat
+                </Button>
+              </form>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Workspace ───────────────────────────────────────────────────────────── */
+
+function RoomWorkspace({
+  roomCode,
+  token,
+  selfId,
+  onEvicted,
+}: {
+  roomCode: string;
+  token: string;
+  selfId: string;
+  onEvicted: () => void;
+}) {
+  const {
+    socket,
+    state,
+    latency,
+    presence,
+    cursors,
+    chat,
+    problem,
+    setProblem,
+    lastRun,
+    setLastRun,
+    lastSubmission,
+    setLastSubmission,
+    notices,
+    fatal,
+  } = useRoomSocket(roomCode, token);
+
+  const [language, setLanguage] = useState("python");
+  const [consoleTab, setConsoleTab] = useState<ConsoleTab>("tests");
+  const [sideTab, setSideTab] = useState<SideTab>("board");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [stdin, setStdin] = useState("");
+  const [showStdin, setShowStdin] = useState(false);
+  const [caret, setCaret] = useState<{ line: number; column: number } | null>(null);
+
+  /* The room's own state: whoever is already in it may have set a problem
+     before we connected, so it comes from the REST snapshot, and live changes
+     arrive over the socket. */
+  const roomQuery = useQuery({
+    queryKey: ["room", roomCode],
+    queryFn: () => api.getRoom(roomCode),
+    retry: false,
+  });
+
+  const languages = useQuery({
+    queryKey: ["languages"],
+    queryFn: api.languages,
+    staleTime: 5 * 60_000,
+  });
+
+  useEffect(() => {
+    if (roomQuery.data?.current_problem && !problem) {
+      setProblem(roomQuery.data.current_problem);
+    }
+  }, [roomQuery.data, problem, setProblem]);
+
+  // A fatal close code means the seat is no longer usable: drop it and send
+  // the user back through the gate rather than retrying forever.
+  useEffect(() => {
+    if (fatal) {
+      const timer = window.setTimeout(onEvicted, 2200);
+      return () => window.clearTimeout(timer);
+    }
+  }, [fatal, onEvicted]);
+
+  /* Starter code is seeded by the server, not here.
+
+     Every client sees a new problem at the same moment, so a client-side
+     "insert it if the document is empty" check had every client in the room
+     pass that check at once, and the CRDT merged all of their inserts into
+     several stacked copies of the signature. POST /rooms/{code}/problem now
+     writes the snippet into the shared document once and broadcasts it. */
+
+  const run = useMutation({
+    mutationFn: () => api.run(roomCode, { code: socket!.editorText.toString(), language, stdin }),
+    onMutate: () => setConsoleTab("run"),
+    onSuccess: (result) => setLastRun(result),
+  });
+
+  const submit = useMutation({
+    mutationFn: () => api.submit(roomCode, socket!.editorText.toString()),
+    onMutate: () => setConsoleTab("tests"),
+    onSuccess: (result) => setLastSubmission(result),
+  });
+
+  const onCursor = useCallback(
+    (anchor: number | null, head: number | null) => {
+      socket?.sendCursor(anchor, head);
+      if (head != null && socket) {
+        // Translate the flat offset into line:column for the status bar.
+        const text = socket.editorText.toString().slice(0, head);
+        const lines = text.split("\n");
+        setCaret({ line: lines.length, column: (lines[lines.length - 1]?.length ?? 0) + 1 });
+      }
+    },
+    [socket],
+  );
+
+  const onChosen = useCallback(
+    async (frontendId: number) => {
+      // The picker already told the backend, which broadcasts set_problem to
+      // the room. Fetch it here too so the person who chose does not wait on
+      // the round trip.
+      try {
+        const next = await api.getProblem(frontendId);
+        setProblem(next);
+        setLastSubmission(null);
+        setLastRun(null);
+      } catch {
+        /* the broadcast will deliver it */
+      }
+    },
+    [setProblem, setLastSubmission, setLastRun],
+  );
+
+  /* Keyboard shortcuts: the ones a coding tool is expected to have. */
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && event.key === "Enter") {
+        event.preventDefault();
+        if (event.shiftKey) submit.mutate();
+        else run.mutate();
+      } else if (mod && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPickerOpen(true);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [run, submit]);
+
+  const gradable = problem?.grading?.supported ?? true;
+  const offline = state !== "live";
+  const availableLanguages = useMemo(() => {
+    const names = languages.data?.languages ?? [];
+    return names.length ? names : ["python"];
+  }, [languages.data]);
+
+  const failedCount = lastSubmission?.results.filter((r) => !r.passed).length ?? 0;
+
+  return (
+    <div className="room">
+      <TopBar
+        roomCode={roomCode}
+        presence={presence}
+        selfId={selfId}
+        onPickProblem={() => setPickerOpen(true)}
+      />
+
+      {fatal && (
+        <div className="room__fatal" role="alert">
+          {fatal} Taking you back to the join screen…
+        </div>
+      )}
+
+      <main className="room__main">
+        {!socket ? (
+          <div className="room__booting">
+            <Spinner />
+            <Label>Connecting to the room</Label>
+          </div>
+        ) : (
+          <Split
+            id={`${roomCode}:outer`}
+            orientation="horizontal"
+            initial={0.3}
+            min={0.18}
+            max={0.5}
+            first={
+              <Panel title="Problem" flush className="hair-r">
+                <div className="room__problemscroll scroll-y">
+                  <ProblemPane problem={problem} onPick={() => setPickerOpen(true)} />
+                </div>
+              </Panel>
+            }
+            second={
+              <Split
+                id={`${roomCode}:right`}
+                orientation="horizontal"
+                initial={0.58}
+                min={0.3}
+                max={0.78}
+                first={
+                  /* Editor above, console below. */
+                  <Split
+                    id={`${roomCode}:editor`}
+                    orientation="vertical"
+                    initial={0.6}
+                    min={0.25}
+                    max={0.85}
+                    first={
+                      <Panel
+                        title={
+                          <>
+                            <Label>Editor</Label>
+                            {problem && <span className="room__editorfile truncate">{problem.title_slug}.py</span>}
+                          </>
+                        }
+                        actions={
+                          <>
+                            <IconButton
+                              label={showStdin ? "Hide input" : "Custom input"}
+                              active={showStdin}
+                              onClick={() => setShowStdin((v) => !v)}
+                            >
+                              <span className="room__stdintoggle">in</span>
+                            </IconButton>
+                            <Button
+                              size="sm"
+                              onClick={() => run.mutate()}
+                              loading={run.isPending}
+                              disabled={offline || run.isPending}
+                              title="Run (Ctrl/Cmd + Enter)"
+                            >
+                              <PlayIcon />
+                              Run
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => submit.mutate()}
+                              loading={submit.isPending}
+                              disabled={offline || submit.isPending || !problem || !gradable}
+                              title={
+                                !problem
+                                  ? "Pick a problem first"
+                                  : !gradable
+                                    ? (problem.grading?.reason ?? "Not auto-gradable")
+                                    : "Submit (Ctrl/Cmd + Shift + Enter)"
+                              }
+                            >
+                              <BoltIcon />
+                              Submit
+                            </Button>
+                          </>
+                        }
+                        flush
+                      >
+                        <div className="room__editorwrap">
+                          <CodeEditor
+                            socket={socket}
+                            language={language}
+                            onCursor={onCursor}
+                            cursors={cursors}
+                          />
+                          {showStdin && (
+                            <div className="room__stdin hair-t">
+                              <Label>Standard input</Label>
+                              <textarea
+                                value={stdin}
+                                onChange={(event) => setStdin(event.target.value)}
+                                placeholder="Fed to your program on stdin when you press Run."
+                                spellCheck={false}
+                                rows={3}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </Panel>
+                    }
+                    second={
+                      <Panel
+                        title={
+                          <Tabs
+                            tabs={[
+                              { id: "tests", label: "Tests", badge: failedCount || undefined },
+                              { id: "run", label: "Output" },
+                            ]}
+                            value={consoleTab}
+                            onChange={setConsoleTab}
+                          />
+                        }
+                        flush
+                        className="hair-t"
+                      >
+                        <div className="room__console scroll-y">
+                          {consoleTab === "run" ? (
+                            <RunOutput result={lastRun} pending={run.isPending} />
+                          ) : (
+                            <SubmissionOutput
+                              result={lastSubmission}
+                              pending={submit.isPending}
+                              grading={problem?.grading}
+                              onRunInstead={() => {
+                                setConsoleTab("run");
+                                setShowStdin(true);
+                              }}
+                            />
+                          )}
+                        </div>
+                      </Panel>
+                    }
+                  />
+                }
+                second={
+                  <Panel
+                    title={
+                      <Tabs
+                        tabs={[
+                          { id: "board", label: "Board" },
+                          { id: "chat", label: "Chat", badge: chat.length || undefined },
+                        ]}
+                        value={sideTab}
+                        onChange={setSideTab}
+                      />
+                    }
+                    flush
+                    className="hair-l"
+                  >
+                    {sideTab === "board" ? (
+                      <Whiteboard socket={socket} />
+                    ) : (
+                      <ChatPane messages={chat} onSend={(text) => socket.sendChat(text)} disabled={offline} />
+                    )}
+                  </Panel>
+                }
+              />
+            }
+          />
+        )}
+      </main>
+
+      <StatusBar
+        state={state}
+        latency={latency}
+        language={language}
+        languages={availableLanguages}
+        onLanguage={setLanguage}
+        cursor={caret}
+        participants={presence.length}
+        grading={problem?.grading}
+        problemTitle={problem?.title ?? null}
+      />
+
+      {/* Transient notices stack above the status bar and fade on their own. */}
+      <div className="room__notices" aria-live="polite">
+        {(run.isError || submit.isError) && (
+          <p className="room__notice room__notice--error">
+            {((run.error ?? submit.error) as Error).message}
+          </p>
+        )}
+        {notices.map((notice) => (
+          <p key={notice.id} className={`room__notice room__notice--${notice.kind}`}>
+            {notice.text}
+          </p>
+        ))}
+      </div>
+
+      <ProblemPicker
+        roomCode={roomCode}
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onChosen={onChosen}
+      />
+    </div>
+  );
+}
+
+/** Shown when a problem fails to load inside the room, rather than blanking. */
+export function ProblemLoadError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <EmptyState
+      title="Could not load the problem"
+      body="The backend may not have reached the problem source."
+      action={<Button onClick={onRetry}>Try again</Button>}
+    />
+  );
+}
+
+export type { Problem };

@@ -2,8 +2,9 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import problems, rooms, ws
 from app.core.config import settings
@@ -50,8 +51,30 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Without this a browser frontend cannot call the API at all. Credentials are
-# allowed because the frontend may send cookies alongside its participant token.
+@app.middleware("http")
+async def catch_unhandled_errors(request: Request, call_next):
+    """Turn an unhandled exception into a JSON 500 inside the middleware stack.
+
+    Starlette's own error handling sits *outside* CORSMiddleware, so a crash
+    would otherwise produce a response with no CORS headers. The browser then
+    reports it as a CORS failure and the real error never reaches the client,
+    which is a genuinely confusing way to debug a backend bug.
+
+    Handling it here, beneath CORS, means the frontend sees an honest 500.
+    """
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "The server hit an unexpected error. Check the backend logs."},
+        )
+
+
+# Added last, so it is the outermost middleware and therefore wraps the error
+# handler above — every response, including a 500, carries CORS headers.
+# Without this a browser frontend cannot call the API at all.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

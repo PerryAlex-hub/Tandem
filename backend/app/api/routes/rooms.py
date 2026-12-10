@@ -1,3 +1,8 @@
+import base64
+import logging
+
+from pycrdt import Text
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,9 +17,12 @@ from app.schemas.room import RoomDetail, RoomOut, SetProblemRequest
 from app.schemas.submission import RunRequest, RunResult, SubmissionResult, SubmitRequest
 from app.services.participant_service import create_participant, list_participants
 from app.services.piston_service import ExecutionError, UnsupportedLanguage, execute_code
-from app.services.problem_service import get_problem, problem_to_schema
+from app.services.problem_service import get_problem, get_problem_out, problem_to_schema
+from app.core.document_manager import ROOT_NAME as DOCUMENT_ROOT, document_manager
 from app.services.room_service import create_room, get_room_by_code, set_current_problem
 from app.services.submission_service import run_submission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -39,9 +47,9 @@ async def get_room_endpoint(code: str, db: AsyncSession = Depends(get_db)):
 
     current_problem = None
     if room.current_problem_id is not None:
-        problem = await get_problem(db, room.current_problem_id)
-        if problem is not None:
-            current_problem = problem_to_schema(problem)
+        # Cached: opening a room should not wait on a cross-region read of a
+        # problem statement that can never have changed.
+        current_problem = await get_problem_out(db, room.current_problem_id)
 
     participants = await list_participants(db, room.id)
 
@@ -95,19 +103,80 @@ async def set_room_problem_endpoint(
 ):
     room = await _require_room(db, code)
 
-    problem = await get_problem(db, payload.frontend_id)
-    if problem is None:
+    # The cached form: picking a problem is a click everyone in the room is
+    # waiting on, so it must not pay for a cross-region read of static data.
+    problem_out = await get_problem_out(db, payload.frontend_id)
+    if problem_out is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found")
 
-    await set_current_problem(db, room, problem.frontend_id)
+    await set_current_problem(db, room, problem_out.frontend_id)
 
-    problem_out = problem_to_schema(problem)
     await manager.broadcast(
         room.code,
         {"type": "set_problem", "payload": problem_out.model_dump(mode="json")},
     )
 
+    await _seed_starter_code(room.code, problem_out.code_snippets, db)
+
     return problem_out
+
+
+def _python_snippet(code_snippets) -> str | None:
+    """The Python starter code for a problem, if it ships one."""
+    if not isinstance(code_snippets, list):
+        return None
+    for wanted in ("python3", "python"):
+        for snippet in code_snippets:
+            if isinstance(snippet, dict) and snippet.get("langSlug") == wanted:
+                code = snippet.get("code")
+                if isinstance(code, str) and code.strip():
+                    return code
+    return None
+
+
+async def _seed_starter_code(room_code: str, code_snippets, db: AsyncSession) -> None:
+    """Put the problem's starter code into the shared editor, once.
+
+    This has to happen on the server. It used to be done by each client the
+    moment it saw a new problem, guarded by a check that the document was
+    empty -- but that check is racy by construction: every client in the room
+    looks at an empty document at the same instant, every client decides it
+    should seed, and a CRDT faithfully merges all of those concurrent inserts
+    instead of discarding the duplicates. Two people in a room reliably got
+    two copies of the starter code.
+
+    There is exactly one server, so doing it here makes "seed if empty" a
+    decision taken once rather than a race between peers.
+    """
+    code = _python_snippet(code_snippets)
+    if code is None:
+        return
+
+    try:
+        doc = await document_manager.get_or_create(room_code, db)
+        text = doc.get(DOCUMENT_ROOT, type=Text)
+
+        # Never overwrite work in progress: a room that already has code in it
+        # keeps it, even when the problem changes.
+        if len(text) > 0:
+            return
+
+        text += code
+        await document_manager.save(room_code)
+
+        # Hand everyone the new document state. Clients merge it into their own
+        # copy, so a client that somehow already had it is unaffected.
+        await manager.broadcast(
+            room_code,
+            {
+                "type": "editor_update",
+                "payload": {"update": base64.b64encode(doc.get_update()).decode("ascii")},
+            },
+        )
+    except Exception:
+        # Seeding is a convenience. If it fails, the room still works and the
+        # pair can type the signature themselves.
+        logger.exception("Could not seed starter code for room %s", room_code)
 
 
 @router.post("/{code}/run", response_model=RunResult)

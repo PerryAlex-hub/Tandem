@@ -89,13 +89,46 @@ async def main():
         print("\n== token security ==")
         other = (await c.post(f"{API}/rooms/")).json()["code"]
         async def refused(url):
+            """True when the socket is turned away, whichever way the server does it.
+
+            A socket with no token at all never reaches the route, so the
+            handshake itself fails. A socket with a bad token is accepted and
+            then closed with an application code: the server accepts first so
+            the browser actually receives that code rather than a generic 1006.
+            Either way the client does not get a usable connection."""
             try:
-                async with websockets.connect(url): return False
-            except Exception: return True
+                async with websockets.connect(url) as ws:
+                    try:
+                        await asyncio.wait_for(ws.recv(), timeout=5)
+                    except websockets.exceptions.ConnectionClosed:
+                        pass
+                    else:
+                        return False
+                    return ws.close_code == 4401
+            except Exception:
+                return True
+
+        async def closed_with(url, expected):
+            try:
+                async with websockets.connect(url) as ws:
+                    try:
+                        await asyncio.wait_for(ws.recv(), timeout=5)
+                    except websockets.exceptions.ConnectionClosed:
+                        pass
+                    return ws.close_code == expected
+            except Exception:
+                return False
+
         check("no token refused", await refused(f"{WS}/ws/{code}"))
         check("garbage token refused", await refused(f"{WS}/ws/{code}?token=abc.def"))
         check("tampered signature refused", await refused(f"{WS}/ws/{code}?token={tok_a[:-3]}xyz"))
         check("token replayed on another room refused", await refused(f"{WS}/ws/{other}?token={tok_a}"))
+        # The close code has to survive the trip, or the client cannot tell a
+        # dead seat from a dropped network and will retry a hopeless socket.
+        check("bad token closes with 4401", await closed_with(f"{WS}/ws/{code}?token=abc.def", 4401))
+        # 4404 is not reachable from a client: a token names its own room, so
+        # a room that does not exist fails the signature check first.
+        check("cross-room token closes with 4401", await closed_with(f"{WS}/ws/{other}?token={tok_a}", 4401))
 
         print("\n== websocket handshake ==")
         wsa, A = await open_sock(code, tok_a, "Ada")
