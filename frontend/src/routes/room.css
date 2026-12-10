@@ -5,10 +5,86 @@
   overflow: hidden;
 }
 
+/* The rail sits beside the splits, so focus mode never leaves a pane
+   unreachable: collapsing one turns it into a label on the left edge. */
 .room__main {
+  display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   background: var(--bg);
+}
+
+.room__main > .split,
+.room__main > .room__booting {
+  flex: 1;
+  min-width: 0;
+}
+
+.room__rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-1);
+  width: 30px;
+  padding: var(--s-2) 0;
+  background: var(--bg-raised);
+}
+
+/* Vertical labels rather than icons: three words read unambiguously where
+   three more glyphs would not. */
+.room__railbtn {
+  padding: var(--s-3) 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  writing-mode: vertical-rl;
+  color: var(--fg-faint);
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  transition: color var(--motion), border-color var(--motion);
+}
+
+.room__railbtn:hover {
+  color: var(--fg);
+}
+
+.room__railbtn[data-hidden="true"] {
+  color: var(--fg-muted);
+  border-left-color: var(--line-strong);
+}
+
+.room__railbtn[data-active="true"] {
+  color: var(--accent);
+  border-left-color: var(--accent);
+}
+
+.room__railreset {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: auto;
+  padding: 0;
+  color: var(--fg-faint);
+  background: none;
+  border: var(--hair) solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.room__railreset:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.room__railreset svg {
+  width: 11px;
+  height: 11px;
 }
 
 .room__booting {

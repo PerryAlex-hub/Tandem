@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The wordmark's glyph: two offset bars for the two people in a room.
+       The dark plate keeps it legible on a light browser tab. -->
+  <rect width="16" height="16" rx="2" fill="#0B0B0C"/>
+  <rect x="2.5" y="3.5" width="4" height="8" rx="0.5" fill="#E8E8EE"/>
+  <rect x="8.5" y="5" width="4" height="8" rx="0.5" fill="#CDFA50"/>
+</svg>

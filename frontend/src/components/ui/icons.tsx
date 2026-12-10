@@ -139,3 +139,83 @@ export const PlusIcon = ({ className }: IconProps) => (
     <path d="M8 3v10M3 8h10" />
   </svg>
 );
+
+/* ── Board: structured tools and playback ────────────────────────────────── */
+
+export const CursorIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M3 2.5 12 7.6l-3.7 1.1L6.8 12.6Z" />
+  </svg>
+);
+
+export const NodeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="8" cy="8" r="4.6" />
+  </svg>
+);
+
+export const EdgeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="3.6" cy="12.4" r="2.1" />
+    <circle cx="12.4" cy="3.6" r="2.1" />
+    <path d="M5.2 10.8 10.8 5.2" />
+  </svg>
+);
+
+export const ArrayIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="1.5" y="5" width="13" height="6" rx="0.5" />
+    <path d="M5.8 5v6M10.2 5v6" />
+  </svg>
+);
+
+export const PauseIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} fill="currentColor" stroke="none">
+    <rect x="4" y="3" width="3" height="10" rx="0.6" />
+    <rect x="9" y="3" width="3" height="10" rx="0.6" />
+  </svg>
+);
+
+export const StepBackIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M11 3.5 6 8l5 4.5M5 3.5v9" />
+  </svg>
+);
+
+export const StepForwardIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M5 3.5 10 8l-5 4.5M11 3.5v9" />
+  </svg>
+);
+
+export const FitIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M2 5.5v-3h3M14 5.5v-3h-3M2 10.5v3h3M14 10.5v3h-3" />
+  </svg>
+);
+
+export const ZoomInIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="7.2" cy="7.2" r="4.4" />
+    <path d="M10.6 10.6 14 14M7.2 5.4v3.6M5.4 7.2h3.6" />
+  </svg>
+);
+
+export const ZoomOutIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="7.2" cy="7.2" r="4.4" />
+    <path d="M10.6 10.6 14 14M5.4 7.2h3.6" />
+  </svg>
+);
+
+export const ExpandIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M9.5 2.5H13.5V6.5M6.5 13.5H2.5V9.5M13.5 2.5 9 7M2.5 13.5 7 9" />
+  </svg>
+);
+
+export const CollapseIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M13 3 9 7V3.5M9 7h3.5M3 13l4-4v3.5M7 9H3.5" />
+  </svg>
+);
