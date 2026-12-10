@@ -1,0 +1,152 @@
+.board {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+/* ── Toolbar ─────────────────────────────────────────────────────────────── */
+
+.board__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 0 0 auto;
+  min-height: var(--panelhead-h);
+  padding: var(--s-1) var(--s-2);
+  background: var(--bg-raised);
+  flex-wrap: wrap;
+}
+
+.board__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.board__sep {
+  width: var(--hair);
+  align-self: stretch;
+  margin: 3px var(--s-1);
+  background: var(--line);
+}
+
+.board__spacer {
+  flex: 1;
+}
+
+.board__count {
+  padding-right: var(--s-1);
+}
+
+/* Swatches are squares with an accent ring when active — no circles. */
+.board__swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius);
+  border: var(--hair) solid rgba(0, 0, 0, 0.35);
+  outline: var(--hair) solid transparent;
+  outline-offset: 2px;
+  transition: outline-color var(--motion);
+}
+.board__swatch:hover {
+  outline-color: var(--line-strong);
+}
+.board__swatch[data-active] {
+  outline-color: var(--accent);
+}
+
+.board__width {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: var(--hair) solid transparent;
+  border-radius: var(--radius);
+  color: var(--fg-muted);
+  transition:
+    background var(--motion),
+    border-color var(--motion),
+    color var(--motion);
+}
+.board__width:hover {
+  background: var(--bg-hover);
+  border-color: var(--line);
+}
+.board__width[data-active] {
+  background: var(--accent-wash);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--accent);
+}
+.board__width span {
+  display: block;
+  border-radius: 2px;
+}
+
+/* ── Stage ───────────────────────────────────────────────────────────────── */
+
+.board__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background-color: var(--bg-sunken);
+  overflow: hidden;
+}
+
+/* The board itself is a bordered sheet sitting on the dot grid, so its edges
+   are unambiguous — you can see where the drawing surface ends. */
+/* Absolutely positioned and centred: out of flow, so the canvas can never
+   drive the size of the stage that measures it. */
+.board__canvas {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  touch-action: none;
+  display: block;
+}
+
+.board__canvas[data-tool="pen"],
+.board__canvas[data-tool="rect"],
+.board__canvas[data-tool="ellipse"],
+.board__canvas[data-tool="arrow"] {
+  cursor: crosshair;
+}
+.board__canvas[data-tool="text"] {
+  cursor: text;
+}
+.board__canvas[data-tool="eraser"] {
+  cursor: cell;
+}
+
+.board__hint {
+  position: absolute;
+  bottom: var(--s-4);
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.board__textinput {
+  position: absolute;
+  transform: translate(0, -4px);
+}
+
+.board__textinput input {
+  min-width: 180px;
+  padding: 2px var(--s-2);
+  border: var(--hair) dashed var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.board__textinput input:focus {
+  outline: none;
+}

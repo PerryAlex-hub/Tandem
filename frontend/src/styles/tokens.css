@@ -1,0 +1,131 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   Tandem design tokens
+
+   The look is "engineering instrument": a precision tool, not a web app.
+   Structure comes from 1px hairlines, never from shadows or blur. Corners are
+   almost square. Monospace carries every piece of UI chrome; the proportional
+   face is reserved for problem prose, where long-form reading matters.
+
+   Deliberately absent: gradients, backdrop blur, translucent cards, large
+   radii, coloured shadows.
+   ────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* Type ------------------------------------------------------------------ */
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --text-2xs: 0.625rem;  /* 10px - status bar, micro labels */
+  --text-xs: 0.6875rem;  /* 11px - panel headers, tags */
+  --text-sm: 0.8125rem;  /* 13px - UI body, code */
+  --text-md: 0.9375rem;  /* 15px - problem prose */
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 2rem;
+  --text-3xl: 3rem;
+
+  /* Tracking is doing real work here: UI labels are uppercase mono, widely
+     tracked, which reads as instrument labelling rather than web copy. */
+  --track-label: 0.14em;
+  --track-tight: -0.011em;
+
+  /* Space — 4px base ------------------------------------------------------ */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.25rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+  --s-10: 2.5rem;
+  --s-12: 3rem;
+  --s-16: 4rem;
+
+  /* Geometry -------------------------------------------------------------- */
+  --radius: 2px;
+  --radius-lg: 3px;
+  --hair: 1px;
+
+  /* Fixed chrome heights, shared by layout and the panels that fill it. */
+  --topbar-h: 44px;
+  --statusbar-h: 26px;
+  --panelhead-h: 32px;
+
+  /* Semantic colour — difficulty and result states.
+     Tuned to sit at similar luminance so none shouts over the others. */
+  --easy: #6fd3a0;
+  --medium: #f2b23c;
+  --hard: #ff6b5e;
+  --pass: #6fd3a0;
+  --fail: #ff6b5e;
+  --warn: #f2b23c;
+
+  --motion: 120ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ── Dark: the default. True near-black, not blue-black. ─────────────────── */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b0b0c;        /* app canvas */
+  --bg-sunken: #070708;  /* editor gutters, wells, insets */
+  --bg-panel: #101012;   /* panel bodies */
+  --bg-raised: #16161a;  /* panel headers, inputs */
+  --bg-hover: #1c1c21;
+  --bg-active: #232329;
+
+  --line: #1f1f23;       /* standard hairline */
+  --line-strong: #2e2e35; /* hairline that needs to read as an edge */
+
+  --fg: #ededf0;          /* primary text */
+  --fg-muted: #8c8c98;    /* secondary text */
+  --fg-faint: #5a5a66;    /* labels, disabled */
+
+  /* Acid lime. Unusual on purpose — it reads as "live", and it is the one
+     place in the whole UI where saturation is allowed to spike. */
+  --accent: #cdfa50;
+  --accent-dim: #9bc03a;
+  --accent-ink: #0b0b0c;  /* text placed on top of accent */
+  --accent-wash: rgba(205, 250, 80, 0.1);
+
+  --selection: rgba(205, 250, 80, 0.22);
+
+  /* Dot grid for empty space: texture, not decoration. */
+  --dot: rgba(255, 255, 255, 0.055);
+}
+
+/* ── Light: warm paper and ink, not white and grey. ──────────────────────── */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f5f3ee;
+  --bg-sunken: #ebe8e1;
+  --bg-panel: #fbfaf7;
+  --bg-raised: #f0ede6;
+  --bg-hover: #e7e3da;
+  --bg-active: #ddd8cc;
+
+  --line: #ddd9d0;
+  --line-strong: #c6c1b5;
+
+  --fg: #16161a;
+  --fg-muted: #5f5c55;
+  --fg-faint: #8b877e;
+
+  /* The lime is darkened for contrast on paper; it would vibrate otherwise. */
+  --accent: #5c7a12;
+  --accent-dim: #7a9a28;
+  --accent-ink: #fbfaf7;
+  --accent-wash: rgba(92, 122, 18, 0.1);
+
+  --selection: rgba(92, 122, 18, 0.18);
+  --dot: rgba(0, 0, 0, 0.06);
+
+  --easy: #1f7a4d;
+  --medium: #a66a00;
+  --hard: #c0392b;
+  --pass: #1f7a4d;
+  --fail: #c0392b;
+  --warn: #a66a00;
+}

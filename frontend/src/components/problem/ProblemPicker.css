@@ -1,0 +1,220 @@
+.picker {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: start center;
+  padding: 10vh var(--s-4) var(--s-4);
+}
+
+/* A flat scrim. No backdrop-filter anywhere in this app. */
+.picker__scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  cursor: default;
+}
+
+.picker__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-height: 72vh;
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+/* ── Search row ──────────────────────────────────────────────────────────── */
+
+.picker__search {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 0 var(--s-3);
+  height: 46px;
+  border-bottom: var(--hair) solid var(--line);
+  background: var(--bg-raised);
+  flex-shrink: 0;
+}
+
+.picker__searchicon {
+  width: 14px;
+  height: 14px;
+  color: var(--fg-faint);
+  flex-shrink: 0;
+}
+
+.picker__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg);
+}
+.picker__input::placeholder {
+  color: var(--fg-faint);
+}
+.picker__input:focus {
+  outline: none;
+}
+
+.picker__esc {
+  flex-shrink: 0;
+}
+
+/* ── Filters ─────────────────────────────────────────────────────────────── */
+
+.picker__filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.picker__diffs {
+  display: flex;
+  gap: var(--s-1);
+}
+
+/* Difficulty filters are text with an underline when active, not pills. */
+.picker__diff {
+  padding: 2px var(--s-2);
+  border-bottom: 2px solid transparent;
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  color: var(--fg-faint);
+  transition:
+    color var(--motion),
+    border-color var(--motion);
+}
+.picker__diff:hover {
+  color: var(--fg-muted);
+}
+.picker__diff[data-active] {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+.picker__diff[data-active][data-level="easy"] {
+  color: var(--easy);
+  border-bottom-color: var(--easy);
+}
+.picker__diff[data-active][data-level="medium"] {
+  color: var(--medium);
+  border-bottom-color: var(--medium);
+}
+.picker__diff[data-active][data-level="hard"] {
+  color: var(--hard);
+  border-bottom-color: var(--hard);
+}
+
+.picker__filterright {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* ── Results ─────────────────────────────────────────────────────────────── */
+
+.picker__list {
+  flex: 1;
+  min-height: 0;
+}
+
+.picker__row {
+  display: grid;
+  grid-template-columns: 52px 1fr auto;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border-left: 2px solid transparent;
+  text-align: left;
+  transition: background var(--motion);
+}
+
+.picker__row:hover,
+.picker__row[data-active] {
+  background: var(--bg-hover);
+  border-left-color: var(--accent);
+}
+
+.picker__row:disabled {
+  opacity: 0.5;
+}
+
+.picker__rowid {
+  font-size: var(--text-xs);
+  color: var(--fg-faint);
+  text-align: right;
+}
+
+.picker__rowtitle {
+  font-size: var(--text-sm);
+  color: var(--fg);
+}
+
+.picker__none {
+  padding: var(--s-8) var(--s-4);
+  text-align: center;
+}
+
+/* ── Footer ──────────────────────────────────────────────────────────────── */
+
+.picker__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  background: var(--bg-raised);
+  flex-shrink: 0;
+}
+
+.picker__keys {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  color: var(--fg-faint);
+}
+
+.picker__pager {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.picker__error {
+  padding: var(--s-2) var(--s-3);
+  background: color-mix(in srgb, var(--fail) 12%, transparent);
+  border-top: var(--hair) solid var(--fail);
+  color: var(--fail);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 560px) {
+  .picker {
+    padding: var(--s-4) 0 0;
+  }
+  .picker__panel {
+    max-height: 100vh;
+    height: 100%;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+  .picker__row {
+    grid-template-columns: 40px 1fr auto;
+  }
+}

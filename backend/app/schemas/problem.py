@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 
+from app.schemas.submission import GradingSupport
+
 
 class ProblemOut(BaseModel):
     frontend_id: int
@@ -10,5 +12,9 @@ class ProblemOut(BaseModel):
     example_testcases: str
     topic_tags: list
     code_snippets: list
+
+    # Tells the frontend whether Submit can grade this problem, so it can offer
+    # Run instead rather than letting someone submit and get a false failure.
+    grading: GradingSupport | None = None
 
     model_config = ConfigDict(from_attributes=True)

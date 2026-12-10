@@ -1,0 +1,86 @@
+.split {
+  display: grid;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.split--solo {
+  display: block;
+}
+
+.split__pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The divider reads as a 1px rule but is 7px of hit area, centred on the rule.
+   Precision in appearance, forgiveness in use. */
+.split__divider {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: var(--line);
+  transition: background var(--motion);
+  touch-action: none;
+}
+
+.split--horizontal > .split__divider {
+  width: var(--hair);
+  cursor: col-resize;
+  /* Negative margins push the hit area past the drawn line without shifting
+     the grid tracks. */
+  margin: 0 -3px;
+  padding: 0 3px;
+  background-clip: content-box;
+}
+
+.split--vertical > .split__divider {
+  height: var(--hair);
+  cursor: row-resize;
+  margin: -3px 0;
+  padding: 3px 0;
+  background-clip: content-box;
+}
+
+.split__divider:hover,
+.split__divider:focus-visible,
+.split[data-dragging] > .split__divider {
+  background-color: var(--accent);
+  outline: none;
+}
+
+/* Three dots appear on hover to say "this is draggable". */
+.split__grip {
+  position: absolute;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--motion);
+  border-radius: 1px;
+}
+
+.split--horizontal > .split__divider .split__grip {
+  width: 3px;
+  height: 22px;
+}
+.split--vertical > .split__divider .split__grip {
+  width: 22px;
+  height: 3px;
+}
+
+.split__divider:hover .split__grip,
+.split__divider:focus-visible .split__grip,
+.split[data-dragging] > .split__divider .split__grip {
+  opacity: 1;
+}
+
+/* While dragging, stop text selection and pointer events inside the panes so
+   the gesture cannot be stolen by an iframe or the editor. */
+.split[data-dragging] {
+  user-select: none;
+}
+.split[data-dragging] .split__pane {
+  pointer-events: none;
+}

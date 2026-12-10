@@ -1,0 +1,88 @@
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  flex: 0 0 var(--topbar-h);
+  height: var(--topbar-h);
+  padding: 0 var(--s-3);
+  background: var(--bg);
+}
+
+.topbar__left,
+.topbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.topbar__left {
+  flex: 1;
+  min-width: 0;
+}
+
+.topbar__right {
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+/* The room code sits dead centre: it is the one thing you read aloud. */
+.topbar__center {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-shrink: 0;
+}
+
+.topbar__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 21px;
+  padding: 0 var(--s-2);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--fg-muted);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  transition: color var(--motion), border-color var(--motion);
+}
+.topbar__copy:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.topbar__copy svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* Seats overlap slightly, which reads as a group rather than a list. */
+.topbar__seats {
+  display: flex;
+  align-items: center;
+  padding-right: var(--s-1);
+}
+.topbar__seats > .seat + .seat {
+  margin-left: -5px;
+}
+.topbar__seats > .seat {
+  box-shadow: 0 0 0 1px var(--bg);
+}
+
+.topbar__more {
+  margin-left: var(--s-2);
+  font-size: var(--text-2xs);
+  color: var(--fg-faint);
+}
+
+@media (max-width: 760px) {
+  .topbar__left .wordmark__text {
+    display: none;
+  }
+  .topbar__copy span {
+    display: none;
+  }
+}

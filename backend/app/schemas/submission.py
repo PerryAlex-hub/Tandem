@@ -1,10 +1,32 @@
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SubmitRequest(BaseModel):
-    code: str
+    code: str = Field(min_length=1, max_length=100_000)
+
+
+class RunRequest(BaseModel):
+    """Run arbitrary code with your own input and see the raw output.
+
+    This is the dependable half of execution. Auto-grading has to guess a
+    problem's test cases out of its description, which does not always work;
+    running your own code against your own input always does.
+    """
+
+    code: str = Field(min_length=1, max_length=100_000)
+    language: str = "python"
+    stdin: str = Field(default="", max_length=100_000)
+
+
+class RunResult(BaseModel):
+    language: str
+    stdout: str
+    stderr: str
+    exit_code: int | None
+    signal: str | None = None
+    timed_out: bool = False
 
 
 class TestCaseResult(BaseModel):
@@ -15,6 +37,20 @@ class TestCaseResult(BaseModel):
     error: str | None = None
 
 
+class GradingSupport(BaseModel):
+    """Whether this problem can be auto-graded, and why not when it cannot."""
+
+    supported: bool
+    reason: str | None = None
+
+
 class SubmissionResult(BaseModel):
+    # graded      - the code ran and every example was compared
+    # failed      - the code ran but errored or produced unusable output
+    # unsupported - this problem cannot be auto-graded; use Run instead
+    status: Literal["graded", "failed", "unsupported"]
     passed: bool
-    results: list[TestCaseResult]
+    results: list[TestCaseResult] = []
+    stdout: str | None = None
+    stderr: str | None = None
+    detail: str | None = None

@@ -1,0 +1,125 @@
+/* A row of cells divided by hairlines, like an instrument readout. Nothing in
+   it is interactive except the language select, and that is styled to look
+   like the rest of the row rather than like a form control. */
+.status {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 var(--statusbar-h);
+  height: var(--statusbar-h);
+  border-top: var(--hair) solid var(--line);
+  background: var(--bg-raised);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  color: var(--fg-faint);
+  overflow: hidden;
+}
+
+.status__cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0 var(--s-3);
+  border-right: var(--hair) solid var(--line);
+  white-space: nowrap;
+}
+
+.status__spacer {
+  flex: 1;
+  min-width: var(--s-2);
+}
+
+.status__conn {
+  gap: var(--s-2);
+  color: var(--fg-muted);
+}
+
+.status__lamp {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--fg-faint);
+  flex-shrink: 0;
+}
+
+.status__conn[data-tone="live"] {
+  color: var(--accent);
+}
+.status__conn[data-tone="live"] .status__lamp {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-wash);
+}
+
+.status__conn[data-tone="wait"] {
+  color: var(--warn);
+}
+/* A pulsing lamp while reconnecting: motion says "still trying". */
+.status__conn[data-tone="wait"] .status__lamp {
+  background: var(--warn);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.status__conn[data-tone="down"] {
+  color: var(--fail);
+}
+.status__conn[data-tone="down"] .status__lamp {
+  background: var(--fail);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.status__latency {
+  color: var(--fg-faint);
+  letter-spacing: 0;
+}
+
+.status__lang select {
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  cursor: pointer;
+  padding: 0;
+}
+.status__lang select:focus {
+  outline: none;
+  color: var(--accent);
+}
+.status__lang select option {
+  background: var(--bg-raised);
+  color: var(--fg);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.status__warn {
+  color: var(--warn);
+}
+
+.status__problem {
+  max-width: 34ch;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+}
+
+.status__brand {
+  border-right: 0;
+  color: var(--fg-faint);
+  letter-spacing: 0.2em;
+}
+
+@media (max-width: 760px) {
+  .status__problem,
+  .status__brand {
+    display: none;
+  }
+}
