@@ -267,141 +267,142 @@
   color: var(--accent);
 }
 
-/* ── Playback ────────────────────────────────────────────────────────────── */
+/* ── Insert panel ────────────────────────────────────────────────────────── */
 
-.board__play {
-  flex: none;
+/* Anchored over the stage rather than docked as a fourth row: it is a thing
+   you open, use once and dismiss, and a permanent row would cost board height
+   on every problem for a control used at the start of one. */
+.board__build {
+  position: absolute;
+  top: var(--s-3);
+  left: var(--s-3);
+  z-index: 3;
+  width: min(340px, calc(100% - var(--s-6)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3);
   background: var(--bg-raised);
-}
-
-.board__playhead {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  flex-wrap: wrap;
-  padding: var(--s-2) var(--s-3);
-}
-
-.board__playtoggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-2);
-}
-
-.board__playtoggle svg {
-  width: 10px;
-  height: 10px;
-}
-
-.board__play[data-open="true"] .board__playtoggle {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-
-.board__algos {
-  display: flex;
-  gap: 2px;
-  flex-wrap: wrap;
-}
-
-.board__transport {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  padding: 0 var(--s-3) var(--s-2);
-}
-
-.board__start {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-}
-
-.board__start select {
-  height: 22px;
-  padding: 0 var(--s-1);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  color: var(--fg);
-  background: var(--bg-panel);
   border: var(--hair) solid var(--line-strong);
   border-radius: var(--radius);
 }
 
-/* A flat rail rather than the platform slider, to match the hairline style. */
-.board__scrub {
-  flex: 1;
-  min-width: 60px;
-  height: 18px;
-  appearance: none;
+.board__buildhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.board__buildhead button {
+  padding: 0 var(--s-1);
+  font-size: var(--text-md);
+  line-height: 1;
+  color: var(--fg-faint);
   background: none;
+  border: none;
   cursor: pointer;
 }
 
-.board__scrub::-webkit-slider-runnable-track {
-  height: var(--hair);
-  background: var(--line-strong);
+.board__buildhead button:hover {
+  color: var(--fg);
 }
 
-.board__scrub::-moz-range-track {
-  height: var(--hair);
-  background: var(--line-strong);
+.board__recipes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 
-.board__scrub::-webkit-slider-thumb {
-  appearance: none;
-  width: 3px;
-  height: 14px;
-  margin-top: -7px;
-  background: var(--accent);
-  border: none;
-  border-radius: 1px;
-}
-
-.board__scrub::-moz-range-thumb {
-  width: 3px;
-  height: 14px;
-  background: var(--accent);
-  border: none;
-  border-radius: 1px;
-}
-
-.board__stepcount {
-  min-width: 6ch;
-  font-size: var(--text-2xs);
-  color: var(--fg-muted);
-  text-align: right;
-}
-
-.board__readout {
-  padding: 0 var(--s-3) var(--s-3);
-}
-
-.board__note {
-  font-family: var(--font-mono);
+.board__buildhint {
   font-size: var(--text-2xs);
   line-height: 1.5;
-  color: var(--accent);
-}
-
-.board__state {
-  display: flex;
-  gap: var(--s-5);
-  margin-top: var(--s-2);
-  flex-wrap: wrap;
-}
-
-.board__state div {
-  min-width: 0;
-}
-
-.board__state dt {
-  margin-bottom: 2px;
   color: var(--fg-faint);
 }
 
-.board__state dd {
+.board__buildinput {
+  width: 100%;
+  padding: var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
+  outline: none;
+  resize: vertical;
+}
+
+.board__buildinput:focus {
+  border-color: var(--accent);
+}
+
+.board__builderror {
   font-size: var(--text-2xs);
-  color: var(--fg-muted);
-  word-break: break-word;
+  line-height: 1.5;
+  color: var(--fail);
+}
+
+.board__buildfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.board__buildkey {
+  font-size: var(--text-2xs);
+  color: var(--fg-faint);
+}
+
+.board__buildgo {
+  height: 24px;
+  padding: 0 var(--s-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.board__buildgo:hover {
+  background: var(--accent-dim);
+}
+
+/* ── Insert button ───────────────────────────────────────────────────────── */
+
+.board__insert {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 22px;
+  padding: 0 var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--accent);
+  background: none;
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.board__insert svg {
+  width: 10px;
+  height: 10px;
+}
+
+.board__insert:hover,
+.board__insert[data-active="true"] {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.board__hint strong {
+  color: var(--accent);
 }

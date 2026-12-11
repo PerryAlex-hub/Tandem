@@ -26,48 +26,55 @@
   flex: none;
   flex-direction: column;
   align-items: center;
-  gap: var(--s-1);
-  width: 30px;
+  gap: 2px;
+  width: 34px;
   padding: var(--s-2) 0;
   background: var(--bg-raised);
 }
 
-/* Vertical labels rather than icons: three words read unambiguously where
-   three more glyphs would not. */
+/* A switch per pane. Icons rather than words: three vertical labels took the
+   rail to a width worth reclaiming, and the icons carry tooltips anyway. */
 .room__railbtn {
-  padding: var(--s-3) 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  letter-spacing: var(--track-label);
-  text-transform: uppercase;
-  writing-mode: vertical-rl;
-  color: var(--fg-faint);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--fg-muted);
   background: none;
-  border: none;
-  border-left: 2px solid transparent;
+  border: var(--hair) solid transparent;
+  border-radius: var(--radius);
   cursor: pointer;
-  transition: color var(--motion), border-color var(--motion);
+  transition: color var(--motion), background var(--motion), border-color var(--motion);
+}
+
+.room__railbtn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .room__railbtn:hover {
   color: var(--fg);
+  background: var(--bg-hover);
 }
 
-.room__railbtn[data-hidden="true"] {
-  color: var(--fg-muted);
-  border-left-color: var(--line-strong);
-}
-
-.room__railbtn[data-active="true"] {
+/* On = showing. The accent marks what is on screen, so the rail reads as the
+   current layout at a glance rather than as a row of buttons. */
+.room__railbtn[aria-pressed="true"] {
   color: var(--accent);
-  border-left-color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--bg-active);
+}
+
+.room__railbtn[data-off="true"] {
+  color: var(--fg-faint);
 }
 
 .room__railreset {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin-top: auto;
   padding: 0;
   color: var(--fg-faint);
@@ -86,6 +93,7 @@
   width: 11px;
   height: 11px;
 }
+
 
 .room__booting {
   display: flex;

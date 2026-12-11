@@ -162,31 +162,9 @@ export const EdgeIcon = ({ className }: IconProps) => (
   </svg>
 );
 
-export const ArrayIcon = ({ className }: IconProps) => (
-  <svg {...base} className={className}>
-    <rect x="1.5" y="5" width="13" height="6" rx="0.5" />
-    <path d="M5.8 5v6M10.2 5v6" />
-  </svg>
-);
 
-export const PauseIcon = ({ className }: IconProps) => (
-  <svg {...base} className={className} fill="currentColor" stroke="none">
-    <rect x="4" y="3" width="3" height="10" rx="0.6" />
-    <rect x="9" y="3" width="3" height="10" rx="0.6" />
-  </svg>
-);
 
-export const StepBackIcon = ({ className }: IconProps) => (
-  <svg {...base} className={className}>
-    <path d="M11 3.5 6 8l5 4.5M5 3.5v9" />
-  </svg>
-);
 
-export const StepForwardIcon = ({ className }: IconProps) => (
-  <svg {...base} className={className}>
-    <path d="M5 3.5 10 8l-5 4.5M11 3.5v9" />
-  </svg>
-);
 
 export const FitIcon = ({ className }: IconProps) => (
   <svg {...base} className={className}>
@@ -217,5 +195,41 @@ export const ExpandIcon = ({ className }: IconProps) => (
 export const CollapseIcon = ({ className }: IconProps) => (
   <svg {...base} className={className}>
     <path d="M13 3 9 7V3.5M9 7h3.5M3 13l4-4v3.5M7 9H3.5" />
+  </svg>
+);
+
+export const PointerIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M8 2v7" />
+    <path d="m5 9 3 4 3-4Z" fill="currentColor" />
+  </svg>
+);
+
+export const MarkIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="1.5" y="1.5" width="6" height="6" rx="0.5" fill="currentColor" stroke="none" />
+    <rect x="8.5" y="1.5" width="6" height="6" rx="0.5" />
+    <rect x="1.5" y="8.5" width="6" height="6" rx="0.5" />
+    <rect x="8.5" y="8.5" width="6" height="6" rx="0.5" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const ProblemIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M3 2h7l3 3v9H3Z" />
+    <path d="M5.5 7.5h5M5.5 10.5h3" />
+  </svg>
+);
+
+export const CodeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3" />
+  </svg>
+);
+
+export const BoardIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="1.5" y="2.5" width="13" height="9" rx="0.5" />
+    <path d="M8 11.5v2M5.5 13.5h5" />
   </svg>
 );

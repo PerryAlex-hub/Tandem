@@ -7,7 +7,15 @@ import { useRoomSocket } from "../hooks/useRoomSocket";
 import type { Problem } from "../lib/types";
 import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
 import { Split } from "../components/ui/Split";
-import { BoltIcon, CollapseIcon, ExpandIcon, PlayIcon } from "../components/ui/icons";
+import {
+  BoardIcon,
+  BoltIcon,
+  CodeIcon,
+  CollapseIcon,
+  ExpandIcon,
+  PlayIcon,
+  ProblemIcon,
+} from "../components/ui/icons";
 import { TopBar } from "../components/shell/TopBar";
 import { StatusBar } from "../components/shell/StatusBar";
 import { Wordmark } from "../components/shell/Wordmark";
@@ -22,14 +30,16 @@ import "./room.css";
 type ConsoleTab = "run" | "tests";
 type SideTab = "board" | "chat";
 
-/* The three regions of the workspace. Any one of them can take the whole
-   area, which is what "focus" means below. */
+/* The three regions of the workspace. Each can be hidden independently, so
+   the rail is a set of switches rather than a single-choice focus mode: you
+   can drop the problem text and keep editor and board side by side, which is
+   the layout you actually want once you have read the question. */
 type Pane = "problem" | "editor" | "board";
 
-const PANES: { id: Pane; label: string; key: string }[] = [
-  { id: "problem", label: "Problem", key: "1" },
-  { id: "editor", label: "Editor", key: "2" },
-  { id: "board", label: "Board", key: "3" },
+const PANES: { id: Pane; label: string; key: string; icon: typeof BoardIcon }[] = [
+  { id: "problem", label: "Problem", key: "1", icon: ProblemIcon },
+  { id: "editor", label: "Editor", key: "2", icon: CodeIcon },
+  { id: "board", label: "Board", key: "3", icon: BoardIcon },
 ];
 
 const PANE_KEYS: Record<string, Pane | null> = {
@@ -209,9 +219,32 @@ function RoomWorkspace({
   const [stdin, setStdin] = useState("");
   const [showStdin, setShowStdin] = useState(false);
   const [caret, setCaret] = useState<{ line: number; column: number } | null>(null);
-  /* Which pane has the workspace to itself, if any. The others collapse to
-     the rail on the left, where one click brings them back. */
-  const [focus, setFocus] = useState<Pane | null>(null);
+  /* Panes currently collapsed to the rail. Never all three — the last one
+     standing stays, because a workspace showing nothing is not a state anyone
+     is trying to reach. */
+  const [hidden, setHidden] = useState<Pane[]>([]);
+
+  const isHidden = useCallback((pane: Pane) => hidden.includes(pane), [hidden]);
+
+  const togglePane = useCallback((pane: Pane) => {
+    setHidden((current) =>
+      current.includes(pane)
+        ? current.filter((id) => id !== pane)
+        : current.length >= PANES.length - 1
+          ? current
+          : [...current, pane],
+    );
+  }, []);
+
+  /* Solo: everything else to the rail, or back to all three if this pane
+     already had the workspace to itself. */
+  const soloPane = useCallback((pane: Pane) => {
+    setHidden((current) =>
+      current.length === PANES.length - 1 && !current.includes(pane)
+        ? []
+        : PANES.filter((item) => item.id !== pane).map((item) => item.id),
+    );
+  }, []);
 
   /* The room's own state: whoever is already in it may have set a problem
      before we connected, so it comes from the REST snapshot, and live changes
@@ -305,18 +338,18 @@ function RoomWorkspace({
         event.preventDefault();
         setPickerOpen(true);
       } else if (mod && event.key in PANE_KEYS) {
-        // `in`, not a truthiness check: "0" maps to null, which means
-        // "restore everything" and would otherwise read as no match.
-        // Ctrl/Cmd+1-3 focuses a pane, pressed again releases it; 0 restores
-        // the three-pane layout outright.
+        // Ctrl/Cmd+1-3 collapses a pane to the rail and brings it back; 0
+        // shows every pane. `in`, not a truthiness check: "0" maps to null,
+        // which would otherwise read as no match.
         event.preventDefault();
-        const pane = PANE_KEYS[event.key]!;
-        setFocus((current) => (pane === null || current === pane ? null : pane));
+        const pane = PANE_KEYS[event.key] ?? null;
+        if (pane === null) setHidden([]);
+        else togglePane(pane);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [run, submit]);
+  }, [run, submit, togglePane]);
 
   const gradable = problem?.grading?.supported ?? true;
   const offline = state !== "live";
@@ -358,20 +391,20 @@ function RoomWorkspace({
                   key={pane.id}
                   type="button"
                   className="room__railbtn"
-                  data-active={focus === pane.id}
-                  data-hidden={focus !== null && focus !== pane.id}
-                  onClick={() => setFocus((current) => (current === pane.id ? null : pane.id))}
-                  title={`${pane.label} — ⌘/Ctrl ${pane.key}`}
+                  data-off={isHidden(pane.id)}
+                  onClick={() => togglePane(pane.id)}
+                  title={`${isHidden(pane.id) ? "Show" : "Hide"} ${pane.label} — ⌘/Ctrl ${pane.key}`}
+                  aria-pressed={!isHidden(pane.id)}
                 >
-                  <span>{pane.label}</span>
+                  <pane.icon />
                 </button>
               ))}
-              {focus && (
+              {hidden.length > 0 && (
                 <button
                   type="button"
                   className="room__railreset"
-                  onClick={() => setFocus(null)}
-                  title="Show all three panes — ⌘/Ctrl 0"
+                  onClick={() => setHidden([])}
+                  title="Show every pane — ⌘/Ctrl 0"
                 >
                   <CollapseIcon />
                 </button>
@@ -384,13 +417,19 @@ function RoomWorkspace({
             initial={0.3}
             min={0.18}
             max={0.5}
-            collapsed={focus === "problem" ? "second" : focus ? "first" : null}
+            collapsed={
+              isHidden("problem")
+                ? "first"
+                : isHidden("editor") && isHidden("board")
+                  ? "second"
+                  : null
+            }
             first={
               <Panel
                 title="Problem"
                 flush
                 className="hair-r"
-                actions={<FocusButton pane="problem" focus={focus} onChange={setFocus} />}
+                actions={<SoloButton pane="problem" hidden={hidden} onSolo={soloPane} />}
               >
                 <div className="room__problemscroll scroll-y">
                   <ProblemPane problem={problem} onPick={() => setPickerOpen(true)} />
@@ -404,7 +443,7 @@ function RoomWorkspace({
                 initial={0.58}
                 min={0.3}
                 max={0.78}
-                collapsed={focus === "board" ? "first" : focus === "editor" ? "second" : null}
+                collapsed={isHidden("editor") ? "first" : isHidden("board") ? "second" : null}
                 first={
                   /* Editor above, console below. */
                   <Split
@@ -457,7 +496,7 @@ function RoomWorkspace({
                               <BoltIcon />
                               Submit
                             </Button>
-                            <FocusButton pane="editor" focus={focus} onChange={setFocus} />
+                            <SoloButton pane="editor" hidden={hidden} onSolo={soloPane} />
                           </>
                         }
                         flush
@@ -532,7 +571,7 @@ function RoomWorkspace({
                     }
                     flush
                     className="hair-l"
-                    actions={<FocusButton pane="board" focus={focus} onChange={setFocus} />}
+                    actions={<SoloButton pane="board" hidden={hidden} onSolo={soloPane} />}
                   >
                     {sideTab === "board" ? (
                       <Whiteboard socket={socket} />
@@ -600,23 +639,23 @@ export type { Problem };
 /* Maximise / restore for one pane. It sits in the panel header so the control
    is next to the thing it affects, with the rail on the left as the way back
    when the pane itself is no longer on screen. */
-function FocusButton({
+function SoloButton({
   pane,
-  focus,
-  onChange,
+  hidden,
+  onSolo,
 }: {
   pane: Pane;
-  focus: Pane | null;
-  onChange: (next: Pane | null) => void;
+  hidden: Pane[];
+  onSolo: (pane: Pane) => void;
 }) {
-  const active = focus === pane;
+  const alone = hidden.length === PANES.length - 1 && !hidden.includes(pane);
   return (
     <IconButton
-      label={active ? "Restore the other panes" : "Give this pane the whole workspace"}
-      active={active}
-      onClick={() => onChange(active ? null : pane)}
+      label={alone ? "Bring the other panes back" : "Give this pane the whole workspace"}
+      active={alone}
+      onClick={() => onSolo(pane)}
     >
-      {active ? <CollapseIcon /> : <ExpandIcon />}
+      {alone ? <CollapseIcon /> : <ExpandIcon />}
     </IconButton>
   );
 }

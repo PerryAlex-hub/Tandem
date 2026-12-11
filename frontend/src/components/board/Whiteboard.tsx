@@ -2,20 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoomSocket } from "../../lib/room-socket";
 import { IconButton, Label } from "../ui/primitives";
 import {
-  ArrayIcon,
   ArrowIcon,
   CursorIcon,
   EdgeIcon,
   EllipseIcon,
   EraserIcon,
   FitIcon,
+  MarkIcon,
   NodeIcon,
-  PauseIcon,
   PenIcon,
-  PlayIcon,
+  PlusIcon,
+  PointerIcon,
   RectIcon,
-  StepBackIcon,
-  StepForwardIcon,
   TextIcon,
   TrashIcon,
   UndoIcon,
@@ -25,33 +23,37 @@ import {
 import {
   BOARD_H,
   BOARD_W,
-  CELL_H,
-  CELL_W,
-  META_PREFIX,
   NODE_R,
   PALETTE,
-  type ArrayShape,
+  type GridShape,
   type NodeShape,
   type Scene,
   type Shape,
   type Tool,
   buildScene,
   cellAt,
+  pointerAnchor,
+  cellOrigin,
+  cellText,
   drawShape,
+  fillKey,
+  gridSize,
   hitTest,
   isShapeKey,
   newId,
   parseShape,
   translate,
+  withCellText,
 } from "./shapes";
-import { ALGORITHMS, type Algorithm, defaultStart, highlightFor, planTraversal } from "./traversal";
+import { RECIPES, type Structure, build } from "./builders";
 import "./Whiteboard.css";
 
 const TOOLS: { id: Tool; label: string; icon: typeof PenIcon; hint: string }[] = [
-  { id: "select", label: "Select", icon: CursorIcon, hint: "V — move things, double-click to rename" },
-  { id: "node", label: "Node", icon: NodeIcon, hint: "N — click to drop a node" },
-  { id: "edge", label: "Edge", icon: EdgeIcon, hint: "E — click one node, then another" },
-  { id: "array", label: "Array", icon: ArrayIcon, hint: "A — click to drop an array" },
+  { id: "select", label: "Select", icon: CursorIcon, hint: "V — move things, double-click to edit" },
+  { id: "node", label: "Node", icon: NodeIcon, hint: "N — drop a single node" },
+  { id: "edge", label: "Edge", icon: EdgeIcon, hint: "E — drag one node onto another" },
+  { id: "pointer", label: "Pointer", icon: PointerIcon, hint: "G — label a cell: i, j, left, slow" },
+  { id: "mark", label: "Mark", icon: MarkIcon, hint: "M — shade cells; click a shaded one to clear" },
   { id: "pen", label: "Pen", icon: PenIcon, hint: "P" },
   { id: "rect", label: "Rectangle", icon: RectIcon, hint: "R" },
   { id: "ellipse", label: "Ellipse", icon: EllipseIcon, hint: "O" },
@@ -64,7 +66,8 @@ const SHORTCUTS: Record<string, Tool> = {
   v: "select",
   n: "node",
   e: "edge",
-  a: "array",
+  g: "pointer",
+  m: "mark",
   p: "pen",
   r: "rect",
   o: "ellipse",
@@ -73,23 +76,13 @@ const SHORTCUTS: Record<string, Tool> = {
   x: "eraser",
 };
 
-const WIDTHS = [2, 4, 7];
+const WIDTHS = [2, 3, 5];
 const ERASER_RADIUS = 10;
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 3;
 /** How often a drag writes to the CRDT, so the other side sees it move live
  *  without one update per pointer event. */
 const DRAG_THROTTLE_MS = 50;
-const PLAY_INTERVAL_MS = 850;
-
-/** Where the shared playback head lives in the board map. */
-const PLAY_KEY = `${META_PREFIX}play`;
-
-interface Playback {
-  algo: Algorithm;
-  start: string | null;
-  step: number;
-}
 
 interface View {
   scale: number;
@@ -98,13 +91,16 @@ interface View {
 }
 
 interface Editing {
-  kind: "text" | "node" | "cell";
+  kind: "text" | "node" | "cell" | "pointer" | "weight";
   /** Board coordinates of the thing being edited. */
   x: number;
   y: number;
   value: string;
   targetId?: string;
   index?: number;
+  row?: number;
+  /** Set when editing a marker that already exists, rather than adding one. */
+  existing?: string;
 }
 
 /* The shared whiteboard.
@@ -116,9 +112,8 @@ interface Editing {
  * proportional to shapes drawn rather than to pointer-move events.
  *
  * The canvas fills its panel and the board is reached through a pan/zoom
- * viewport, rather than a fixed sheet letterboxed in the middle. Playback
- * state is a single key in the same CRDT map, so when one person presses play
- * the other watches the same step.
+ * viewport. Structures are mostly not drawn by hand: the Insert panel takes
+ * the notation a problem already gives you and lays the whole thing out.
  */
 export function Whiteboard({ socket }: { socket: RoomSocket }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -133,10 +128,13 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [edgeFrom, setEdgeFrom] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [playOpen, setPlayOpen] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [themeTick, setThemeTick] = useState(0);
+
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [structure, setStructure] = useState<Structure>("tree");
+  const [input, setInput] = useState(RECIPES[0]!.sample);
+  const [buildError, setBuildError] = useState<string | null>(null);
 
   const draftRef = useRef<Shape | null>(null);
   const drawingRef = useRef(false);
@@ -145,9 +143,11 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
   const spaceRef = useRef(false);
   /** Loose end of an edge being dragged, in board coordinates. */
   const edgeToRef = useRef<{ x: number; y: number } | null>(null);
-  // Ids this client created, newest last — so Undo removes your own work and
-  // never someone else's.
-  const mineRef = useRef<string[]>([]);
+  /** Cells already toggled in this mark drag, so one pass does not flicker. */
+  const markedRef = useRef<Set<string>>(new Set());
+  // Ids this client created, newest first — so Undo removes your own work and
+  // never someone else's. Generated structures go in as one batch.
+  const mineRef = useRef<string[][]>([]);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -168,28 +168,6 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     );
     // version changes on every board edit; themeTick on a light/dark switch.
   }, [socket, version, themeTick]);
-
-  const playback = useMemo<Playback | null>(() => {
-    const raw = socket.boardObjects.get(PLAY_KEY);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw) as Playback;
-    } catch {
-      return null;
-    }
-  }, [socket, version]);
-
-  const steps = useMemo(
-    () => (playback ? planTraversal(scene, playback.algo, playback.start) : []),
-    [scene, playback?.algo, playback?.start],
-  );
-
-  const stepIndex = Math.min(playback?.step ?? 0, Math.max(0, steps.length - 1));
-  const current = steps[stepIndex];
-  const highlight = useMemo(() => highlightFor(current), [current]);
-
-  const nodeList = useMemo(() => [...scene.nodes.values()], [scene]);
-  const hasStructure = nodeList.length > 0 || scene.shapes.some((s) => s.kind === "array");
 
   /* ── Coordinate conversion ───────────────────────────────────────────── */
 
@@ -220,26 +198,28 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * tx, dpr * ty);
 
-    for (const shape of scene.shapes) drawShape(ctx, shape, scene, highlight);
-    if (draftRef.current) drawShape(ctx, draftRef.current, scene, highlight);
+    for (const shape of scene.shapes) drawShape(ctx, shape, scene);
+    if (draftRef.current) drawShape(ctx, draftRef.current, scene);
+
+    const accent = scene.light ? "#4e7a00" : "#cdfa50";
 
     // A ring around the selected shape, and around the node an edge starts
-    // from, so it is obvious what the next click will connect to.
+    // from, so it is obvious what the next drag will connect to.
     const ring = (id: string | null, dash: boolean) => {
       if (!id) return;
       const shape = scene.shapes.find((s) => s.id === id);
       if (!shape) return;
       ctx.save();
-      ctx.strokeStyle = scene.light ? "#4e7a00" : "#cdfa50";
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 1.5 / scale;
       ctx.setLineDash(dash ? [6 / scale, 4 / scale] : []);
       if (shape.kind === "node") {
         ctx.beginPath();
-        ctx.arc(shape.x, shape.y, shape.r + 7, 0, Math.PI * 2);
+        ctx.arc(shape.x, shape.y, shape.r + 6, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (shape.kind === "array") {
-        const h = Math.round(shape.cell * (CELL_H / CELL_W));
-        ctx.strokeRect(shape.x - 5, shape.y - 5, shape.cell * shape.cells.length + 10, h + 10);
+      } else if (shape.kind === "array" || shape.kind === "matrix") {
+        const { w, h } = gridSize(shape);
+        ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
       }
       ctx.restore();
     };
@@ -250,7 +230,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     const source = edgeFrom ? scene.nodes.get(edgeFrom) : undefined;
     if (source && edgeToRef.current) {
       ctx.save();
-      ctx.strokeStyle = scene.light ? "#4e7a00" : "#cdfa50";
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 1.5 / scale;
       ctx.setLineDash([6 / scale, 4 / scale]);
       ctx.beginPath();
@@ -259,7 +239,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
       ctx.stroke();
       ctx.restore();
     }
-  }, [scene, highlight, selected, edgeFrom]);
+  }, [scene, selected, edgeFrom]);
 
   /* Size the backing store to the stage. The canvas is absolutely positioned
    * so it contributes nothing to the stage's own size — were it in flow,
@@ -315,9 +295,8 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     const rect = wrap.getBoundingClientRect();
     const bounds = contentBounds(scene);
 
-    // Fitting zooms out to bring everything into view, but never in past
-    // 1:1 — blowing three nodes up to fill a panel is disorienting, not
-    // helpful.
+    // Fitting zooms out to bring everything into view, but never in past 1:1 —
+    // blowing three nodes up to fill a panel is disorienting, not helpful.
     const scale = clamp(
       Math.min(rect.width / (bounds.w + 120), rect.height / (bounds.h + 120)),
       MIN_SCALE,
@@ -336,6 +315,17 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
   useEffect(() => {
     if (didFit.current || !wrapRef.current) return;
     didFit.current = true;
+    fit();
+  }, [fit]);
+
+  /* Fitting after an insert has to wait for the scene to catch up. `fit`
+     closes over the scene it was built with, so calling it in the same tick
+     as the write would frame the board as it was *before* the structure
+     landed. This runs once `fit` has been rebuilt against the new scene. */
+  const wantsFit = useRef(false);
+  useEffect(() => {
+    if (!wantsFit.current) return;
+    wantsFit.current = false;
     fit();
   }, [fit]);
 
@@ -365,49 +355,72 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
   /* ── Writing ─────────────────────────────────────────────────────────── */
 
+  /** The shape as the document currently has it, not as the last render saw
+   *  it. Anything that writes a whole shape back has to start from this. */
+  const liveShape = useCallback(
+    (id: string): Shape | null => {
+      const raw = socket.boardObjects.get(id);
+      return raw ? parseShape(raw) : null;
+    },
+    [socket],
+  );
+
   const commit = useCallback(
     (shape: Shape, mine = true) => {
       socket.boardObjects.set(shape.id, JSON.stringify(shape));
       if (mine) {
-        mineRef.current.push(shape.id);
+        mineRef.current.push([shape.id]);
         setCanUndo(true);
       }
     },
     [socket],
   );
 
-  const setPlayback = useCallback(
-    (next: Partial<Playback>) => {
-      const base: Playback = playback ?? { algo: "bfs", start: defaultStart(scene), step: 0 };
-      socket.boardObjects.set(PLAY_KEY, JSON.stringify({ ...base, ...next }));
-    },
-    [socket, playback, scene],
-  );
+  /* ── Insert ──────────────────────────────────────────────────────────── */
 
-  /* ── Playback ────────────────────────────────────────────────────────── */
+  function insertStructure() {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const { scale, tx, ty } = viewRef.current;
 
-  useEffect(() => {
-    if (!playing) return;
-    if (!steps.length) {
-      setPlaying(false);
+    // Anchor near the top-left of what is currently on screen, so the new
+    // structure lands where you are looking rather than off at the origin.
+    const origin = { x: (rect.width * 0.18 - tx) / scale, y: (rect.height * 0.2 - ty) / scale };
+
+    const result = build(structure, input, {
+      ...origin,
+      author: socket.participantId,
+      color,
+      width,
+    });
+
+    if (result.error) {
+      setBuildError(result.error);
       return;
     }
-    const timer = window.setInterval(() => {
-      const at = playback?.step ?? 0;
-      if (at >= steps.length - 1) {
-        setPlaying(false);
-        return;
-      }
-      setPlayback({ step: at + 1 });
-    }, PLAY_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [playing, steps.length, playback?.step, setPlayback]);
 
-  const startPlayback = (algo: Algorithm) => {
-    setPlayOpen(true);
-    setPlayback({ algo, start: playback?.start ?? defaultStart(scene), step: 0 });
-    setPlaying(false);
-  };
+    // One transaction: the whole structure arrives on the other side at once,
+    // rather than as a flicker of loose nodes that then grow edges.
+    socket.boardDoc.transact(() => {
+      for (const shape of result.shapes) socket.boardObjects.set(shape.id, JSON.stringify(shape));
+    });
+
+    mineRef.current.push(result.shapes.map((shape) => shape.id));
+    setCanUndo(true);
+    setBuildError(null);
+    setInsertOpen(false);
+    wantsFit.current = true;
+  }
+
+  function pickStructure(next: Structure) {
+    const recipe = RECIPES.find((item) => item.id === next)!;
+    // Swap the sample too, unless the box holds something the person typed.
+    const samples = RECIPES.map((item) => item.sample);
+    if (!input.trim() || samples.includes(input.trim())) setInput(recipe.sample);
+    setStructure(next);
+    setBuildError(null);
+  }
 
   /* ── Keyboard ────────────────────────────────────────────────────────── */
 
@@ -418,7 +431,11 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
     const down = (event: KeyboardEvent) => {
       if (event.code === "Space") spaceRef.current = true;
-      if (isTyping(event.target) || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isTyping(event.target)) {
+        if (event.key === "Escape") setInsertOpen(false);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       const next = SHORTCUTS[event.key.toLowerCase()];
       if (next) {
@@ -431,6 +448,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         setEdgeFrom(null);
         setSelected(null);
         setEditing(null);
+        setInsertOpen(false);
       }
     };
     const up = (event: KeyboardEvent) => {
@@ -456,6 +474,16 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     return null;
   }
 
+  function gridAt(x: number, y: number): { grid: GridShape; index: number; row: number } | null {
+    for (let i = scene.shapes.length - 1; i >= 0; i -= 1) {
+      const shape = scene.shapes[i]!;
+      if (shape.kind !== "array" && shape.kind !== "matrix") continue;
+      const cell = cellAt(shape, x, y);
+      if (cell) return { grid: shape, index: cell.index, row: cell.row };
+    }
+    return null;
+  }
+
   function onPointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
     const panning = event.button === 1 || spaceRef.current;
     if (event.button !== 0 && !panning) return;
@@ -469,7 +497,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     const point = toBoard(event);
 
     if (tool === "node") {
-      const node: NodeShape = {
+      commit({
         id: newId(),
         author: socket.participantId,
         color,
@@ -479,24 +507,30 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         y: point.y,
         label: nextLabel(scene),
         r: NODE_R,
-      };
-      commit(node);
+      } satisfies NodeShape);
       return;
     }
 
-    if (tool === "array") {
-      const array: ArrayShape = {
-        id: newId(),
-        author: socket.participantId,
-        color,
-        width,
-        kind: "array",
-        x: point.x,
-        y: point.y,
-        cells: ["", "", "", "", "", ""],
-        cell: CELL_W,
-      };
-      commit(array);
+    if (tool === "pointer") {
+      const cell = gridAt(point.x, point.y);
+      if (!cell) return;
+      const at = pointerAnchor(cell.grid, cell.index, cell.row);
+      setEditing({
+        kind: "pointer",
+        x: at.x,
+        y: at.y + cell.grid.cell * 0.4,
+        value: "",
+        targetId: cell.grid.id,
+        index: cell.index,
+        row: cell.row,
+      });
+      return;
+    }
+
+    if (tool === "mark") {
+      drawingRef.current = true;
+      markedRef.current = new Set();
+      markCell(point.x, point.y);
       return;
     }
 
@@ -519,7 +553,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     if (tool === "select") {
       const hit = topmostAt(point.x, point.y);
       setSelected(hit?.id ?? null);
-      if (hit && hit.kind !== "edge") {
+      if (hit && hit.kind !== "edge" && hit.kind !== "pointer") {
         dragRef.current = { id: hit.id, lastX: point.x, lastY: point.y, wroteAt: 0 };
       }
       return;
@@ -587,6 +621,11 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
       return;
     }
 
+    if (tool === "mark") {
+      markCell(point.x, point.y);
+      return;
+    }
+
     if (tool === "eraser") {
       erase(point.x, point.y);
       return;
@@ -646,6 +685,11 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
       return;
     }
 
+    if (tool === "mark") {
+      markedRef.current = new Set();
+      return;
+    }
+
     const draft = draftRef.current;
     draftRef.current = null;
 
@@ -667,65 +711,133 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
   function onDoubleClick(event: React.MouseEvent<HTMLCanvasElement>) {
     const point = toBoard(event);
+
+    // A cell wins over the structure that contains it, so double-clicking a
+    // grid edits the one value you aimed at.
+    const cell = gridAt(point.x, point.y);
+    if (cell) {
+      const at = cellOrigin(cell.grid, cell.index, cell.row);
+      setEditing({
+        kind: "cell",
+        x: at.x + cell.grid.cell / 2,
+        y: at.y + cell.grid.cell / 2,
+        value: cellText(cell.grid, cell.index, cell.row),
+        targetId: cell.grid.id,
+        index: cell.index,
+        row: cell.row,
+      });
+      return;
+    }
+
     const hit = topmostAt(point.x, point.y);
     if (!hit) return;
 
     if (hit.kind === "node") {
       setEditing({ kind: "node", x: hit.x, y: hit.y, value: hit.label, targetId: hit.id });
-    } else if (hit.kind === "array") {
-      const index = cellAt(hit, point.x, point.y);
-      if (index >= 0) {
-        setEditing({
-          kind: "cell",
-          x: hit.x + index * hit.cell + hit.cell / 2,
-          y: hit.y + Math.round(hit.cell * (CELL_H / CELL_W)) / 2,
-          value: hit.cells[index] ?? "",
-          targetId: hit.id,
-          index,
-        });
-      }
     } else if (hit.kind === "text") {
       setEditing({ kind: "text", x: hit.x, y: hit.y, value: hit.text, targetId: hit.id });
+    } else if (hit.kind === "edge") {
+      const a = scene.nodes.get(hit.from);
+      const b = scene.nodes.get(hit.to);
+      if (!a || !b) return;
+      setEditing({
+        kind: "weight",
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        value: hit.weight ?? "",
+        targetId: hit.id,
+      });
+    } else if (hit.kind === "pointer") {
+      const grid = scene.grids.get(hit.target);
+      if (!grid) return;
+      const at = pointerAnchor(grid, hit.index, hit.row ?? 0);
+      setEditing({
+        kind: "pointer",
+        x: at.x,
+        y: at.y + grid.cell * 0.4,
+        value: hit.label,
+        targetId: grid.id,
+        index: hit.index,
+        row: hit.row ?? 0,
+        // Reuse the existing marker rather than stacking a second one.
+        existing: hit.id,
+      });
     }
   }
 
-  function erase(x: number, y: number) {
-    // One transaction per erase pass, so a drag that crosses several shapes
-    // becomes a single update rather than one per shape.
-    socket.boardDoc.transact(() => {
-      for (const [id, raw] of socket.boardObjects.entries()) {
-        if (!isShapeKey(id)) continue;
-        const shape = parseShape(raw);
-        if (!shape || !hitTest(shape, x, y, ERASER_RADIUS, scene)) continue;
-        socket.boardObjects.delete(id);
+  /** Shade or unshade the cell under the point with the current ink. */
+  function markCell(x: number, y: number) {
+    const cell = gridAt(x, y);
+    if (!cell) return;
 
-        // Erasing a node takes its edges with it, otherwise the board keeps
-        // edges that can never be drawn and the graph is quietly wrong.
-        if (shape.kind === "node") {
-          for (const [edgeId, edgeRaw] of socket.boardObjects.entries()) {
-            if (!isShapeKey(edgeId)) continue;
-            const edge = parseShape(edgeRaw);
-            if (edge?.kind === "edge" && (edge.from === shape.id || edge.to === shape.id)) {
-              socket.boardObjects.delete(edgeId);
-            }
-          }
-        }
-      }
+    const key = fillKey(cell.grid, cell.index, cell.row);
+    const guard = `${cell.grid.id}:${key}`;
+    if (markedRef.current.has(guard)) return;
+    markedRef.current.add(guard);
+
+    /* Read the grid back from the document rather than from `scene`. A drag
+       marks several cells before React re-renders, so every one of those
+       calls would otherwise start from the same stale copy and the last write
+       would drop the fills the earlier ones added. */
+    const live = liveShape(cell.grid.id);
+    if (!live || (live.kind !== "array" && live.kind !== "matrix")) return;
+
+    const fills = { ...(live.fills ?? {}) };
+    if (fills[key] === color) delete fills[key];
+    else fills[key] = color;
+
+    socket.boardObjects.set(live.id, JSON.stringify({ ...live, fills }));
+  }
+
+  function erase(x: number, y: number) {
+    // Snapshot first: this deletes as it goes, and mutating the map underneath
+    // its own iterator is asking for trouble.
+    const entries = [...socket.boardObjects.entries()].filter(([id]) => isShapeKey(id));
+    const doomed = new Set<string>();
+
+    for (const [id, raw] of entries) {
+      const shape = parseShape(raw as string);
+      if (shape && hitTest(shape, x, y, ERASER_RADIUS, scene)) doomed.add(id);
+    }
+    if (!doomed.size) return;
+
+    // Erasing a node takes its edges with it, and erasing a structure takes
+    // its pointers — otherwise the board keeps references that can never be
+    // drawn and the model is quietly wrong.
+    for (const [id, raw] of entries) {
+      const shape = parseShape(raw as string);
+      if (!shape || doomed.has(id)) continue;
+      const orphaned =
+        (shape.kind === "edge" && (doomed.has(shape.from) || doomed.has(shape.to))) ||
+        (shape.kind === "pointer" && doomed.has(shape.target));
+      if (orphaned) doomed.add(id);
+    }
+
+    // One transaction, so a drag across several shapes is a single update.
+    socket.boardDoc.transact(() => {
+      for (const id of doomed) socket.boardObjects.delete(id);
     });
   }
 
   function commitEditing() {
     if (!editing) return;
     const value = editing.value.trim();
+    const { existing } = editing;
+
+    const patch = (id: string, change: (shape: Shape) => Shape | null) => {
+      const raw = socket.boardObjects.get(id);
+      const shape = raw ? parseShape(raw) : null;
+      if (!shape) return;
+      const next = change(shape);
+      if (next) socket.boardObjects.set(id, JSON.stringify(next));
+      else socket.boardObjects.delete(id);
+    };
 
     if (editing.kind === "text") {
       if (editing.targetId) {
-        const raw = socket.boardObjects.get(editing.targetId);
-        const shape = raw ? parseShape(raw) : null;
-        if (shape?.kind === "text") {
-          if (value) commit({ ...shape, text: value }, false);
-          else socket.boardObjects.delete(editing.targetId);
-        }
+        patch(editing.targetId, (shape) =>
+          shape.kind === "text" ? (value ? { ...shape, text: value } : null) : shape,
+        );
       } else if (value) {
         commit({
           id: newId(),
@@ -740,16 +852,34 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         });
       }
     } else if (editing.kind === "node" && editing.targetId) {
-      const raw = socket.boardObjects.get(editing.targetId);
-      const shape = raw ? parseShape(raw) : null;
-      if (shape?.kind === "node") commit({ ...shape, label: value }, false);
+      patch(editing.targetId, (shape) => (shape.kind === "node" ? { ...shape, label: value } : shape));
+    } else if (editing.kind === "weight" && editing.targetId) {
+      patch(editing.targetId, (shape) =>
+        shape.kind === "edge" ? { ...shape, weight: value || undefined } : shape,
+      );
     } else if (editing.kind === "cell" && editing.targetId && editing.index !== undefined) {
-      const raw = socket.boardObjects.get(editing.targetId);
-      const shape = raw ? parseShape(raw) : null;
-      if (shape?.kind === "array") {
-        const cells = [...shape.cells];
-        cells[editing.index] = value;
-        commit({ ...shape, cells }, false);
+      patch(editing.targetId, (shape) =>
+        shape.kind === "array" || shape.kind === "matrix"
+          ? withCellText(shape, editing.index!, editing.row ?? 0, value)
+          : shape,
+      );
+    } else if (editing.kind === "pointer" && editing.targetId && editing.index !== undefined) {
+      if (existing) {
+        patch(existing, (shape) =>
+          shape.kind === "pointer" ? (value ? { ...shape, label: value } : null) : shape,
+        );
+      } else if (value) {
+        commit({
+          id: newId(),
+          author: socket.participantId,
+          color,
+          width,
+          kind: "pointer",
+          target: editing.targetId,
+          index: editing.index,
+          row: editing.row || undefined,
+          label: value,
+        });
       }
     }
 
@@ -757,8 +887,12 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
   }
 
   function undo() {
-    const id = mineRef.current.pop();
-    if (id) socket.boardObjects.delete(id);
+    const batch = mineRef.current.pop();
+    if (batch) {
+      socket.boardDoc.transact(() => {
+        for (const id of batch) socket.boardObjects.delete(id);
+      });
+    }
     setCanUndo(mineRef.current.length > 0);
   }
 
@@ -772,19 +906,27 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     setEdgeFrom(null);
   }
 
-  function resizeArray(delta: number) {
+  function resizeGrid(delta: number) {
     if (!selected) return;
-    const raw = socket.boardObjects.get(selected);
-    const shape = raw ? parseShape(raw) : null;
-    if (shape?.kind !== "array") return;
-    const cells = [...shape.cells];
-    if (delta > 0) cells.push("");
-    else if (cells.length > 1) cells.pop();
-    commit({ ...shape, cells }, false);
+    const grid = liveShape(selected);
+    if (!grid || (grid.kind !== "array" && grid.kind !== "matrix")) return;
+
+    if (grid.kind === "array") {
+      const cells = [...grid.cells];
+      if (delta > 0) cells.push("");
+      else if (cells.length > 1) cells.pop();
+      socket.boardObjects.set(grid.id, JSON.stringify({ ...grid, cells }));
+      return;
+    }
+
+    const rows = grid.rows.map((row) => [...row]);
+    if (delta > 0) rows.forEach((row) => row.push(""));
+    else if ((rows[0]?.length ?? 0) > 1) rows.forEach((row) => row.pop());
+    socket.boardObjects.set(grid.id, JSON.stringify({ ...grid, rows }));
   }
 
-  const selectedShape = selected ? scene.shapes.find((s) => s.id === selected) : undefined;
-  const label = (id: string) => scene.nodes.get(id)?.label || "?";
+  const selectedGrid = selected ? scene.grids.get(selected) : undefined;
+  const recipe = RECIPES.find((item) => item.id === structure)!;
 
   /* ── Screen position of the inline editor ────────────────────────────── */
   const editorPos = editing
@@ -795,6 +937,19 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     <div className="board">
       {/* ── Toolbar ───────────────────────────────────────────────────── */}
       <div className="board__bar hair-b">
+        <button
+          type="button"
+          className="board__insert"
+          data-active={insertOpen}
+          onClick={() => setInsertOpen((open) => !open)}
+          title="Build a structure from its notation"
+        >
+          <PlusIcon />
+          Insert
+        </button>
+
+        <div className="board__sep" />
+
         <div className="board__group">
           {TOOLS.map(({ id, label: name, icon: Icon, hint }) => (
             <IconButton
@@ -855,18 +1010,18 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
             className="board__toggle"
             data-active={directed}
             onClick={() => setDirected((d) => !d)}
-            title="Directed edges carry an arrowhead and are only walkable one way"
+            title="Directed edges carry an arrowhead"
           >
             {directed ? "directed" : "undirected"}
           </button>
         )}
 
-        {selectedShape?.kind === "array" && (
+        {selectedGrid && (
           <div className="board__group">
-            <button type="button" className="board__toggle" onClick={() => resizeArray(-1)} title="Remove a cell">
+            <button type="button" className="board__toggle" onClick={() => resizeGrid(-1)} title="Remove a column">
               −
             </button>
-            <button type="button" className="board__toggle" onClick={() => resizeArray(1)} title="Add a cell">
+            <button type="button" className="board__toggle" onClick={() => resizeGrid(1)} title="Add a column">
               +
             </button>
           </div>
@@ -874,7 +1029,7 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
         <div className="board__group">
           <span className="board__count tnum">{scene.shapes.length}</span>
-          <IconButton label="Undo your last shape" disabled={!canUndo} onClick={undo}>
+          <IconButton label="Undo your last change" disabled={!canUndo} onClick={undo}>
             <UndoIcon />
           </IconButton>
           <IconButton label="Clear the board for everyone" onClick={clearAll}>
@@ -909,8 +1064,74 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
                 if (event.key === "Enter") commitEditing();
                 if (event.key === "Escape") setEditing(null);
               }}
-              placeholder={editing.kind === "cell" ? "value" : editing.kind === "node" ? "label" : "text"}
+              placeholder={
+                editing.kind === "cell"
+                  ? "value"
+                  : editing.kind === "pointer"
+                    ? "i"
+                    : editing.kind === "weight"
+                      ? "weight"
+                      : editing.kind === "node"
+                        ? "label"
+                        : "text"
+              }
             />
+          </div>
+        )}
+
+        {/* ── Insert panel ────────────────────────────────────────────── */}
+        {insertOpen && (
+          <div className="board__build">
+            <header className="board__buildhead">
+              <Label>Build from notation</Label>
+              <button type="button" onClick={() => setInsertOpen(false)} aria-label="Close">
+                ×
+              </button>
+            </header>
+
+            <div className="board__recipes">
+              {RECIPES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="board__toggle"
+                  data-active={structure === item.id}
+                  onClick={() => pickStructure(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <p className="board__buildhint">{recipe.hint}</p>
+
+            <textarea
+              className="board__buildinput"
+              value={input}
+              spellCheck={false}
+              rows={structure === "graph" || structure === "matrix" ? 5 : 2}
+              onChange={(event) => {
+                setInput(event.target.value);
+                setBuildError(null);
+              }}
+              onKeyDown={(event) => {
+                // Enter builds; Shift+Enter is a newline, which the edge-list
+                // and matrix formats need.
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  insertStructure();
+                }
+              }}
+            />
+
+            {buildError && <p className="board__builderror">{buildError}</p>}
+
+            <div className="board__buildfoot">
+              <span className="board__buildkey">Enter to build</span>
+              <button type="button" className="board__buildgo" onClick={insertStructure}>
+                Build
+              </button>
+            </div>
           </div>
         )}
 
@@ -927,139 +1148,21 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
           </IconButton>
         </div>
 
-        {!scene.shapes.length && (
+        {!scene.shapes.length && !insertOpen && (
           <div className="board__hint">
             <Label>Draw to explain</Label>
             <p>
-              <kbd>N</kbd> drops a node, <kbd>E</kbd> joins two of them, <kbd>A</kbd> drops an array.
-              Build a graph and press play to walk it.
+              Paste the problem's own notation into <strong>Insert</strong> and it lays out the tree,
+              list, graph or grid for you. Then annotate: <kbd>G</kbd> labels a cell, <kbd>M</kbd>{" "}
+              shades one.
             </p>
           </div>
         )}
 
         {edgeFrom && (
-          <div className="board__nudge">
-            Drag from <strong>{label(edgeFrom)}</strong> onto another node to connect them
-          </div>
+          <div className="board__nudge">Drag onto another node to connect them</div>
         )}
       </div>
-
-      {/* ── Playback ──────────────────────────────────────────────────── */}
-      {hasStructure && (
-        <div className="board__play hair-t" data-open={playOpen}>
-          <div className="board__playhead">
-            <button
-              type="button"
-              className="board__toggle board__playtoggle"
-              onClick={() => setPlayOpen((open) => !open)}
-            >
-              <PlayIcon />
-              Run a traversal
-            </button>
-
-            {playOpen && (
-              <div className="board__algos">
-                {ALGORITHMS.filter((a) =>
-                  a.needs === "array" ? scene.shapes.some((s) => s.kind === "array") : nodeList.length > 0,
-                ).map((algo) => (
-                  <button
-                    key={algo.id}
-                    type="button"
-                    className="board__toggle"
-                    data-active={playback?.algo === algo.id}
-                    onClick={() => startPlayback(algo.id)}
-                  >
-                    {algo.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {playOpen && playback && (
-            <>
-              <div className="board__transport">
-                {nodeList.length > 0 && playback.algo !== "scan" && (
-                  <label className="board__start">
-                    <span className="label">From</span>
-                    <select
-                      value={playback.start ?? ""}
-                      onChange={(event) => setPlayback({ start: event.target.value, step: 0 })}
-                    >
-                      {nodeList.map((node) => (
-                        <option key={node.id} value={node.id}>
-                          {node.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <IconButton
-                  label="Step back"
-                  disabled={stepIndex <= 0}
-                  onClick={() => setPlayback({ step: Math.max(0, stepIndex - 1) })}
-                >
-                  <StepBackIcon />
-                </IconButton>
-
-                <IconButton
-                  label={playing ? "Pause" : "Play"}
-                  active={playing}
-                  disabled={steps.length < 2}
-                  onClick={() => {
-                    if (!playing && stepIndex >= steps.length - 1) setPlayback({ step: 0 });
-                    setPlaying((p) => !p);
-                  }}
-                >
-                  {playing ? <PauseIcon /> : <PlayIcon />}
-                </IconButton>
-
-                <IconButton
-                  label="Step forward"
-                  disabled={stepIndex >= steps.length - 1}
-                  onClick={() => setPlayback({ step: Math.min(steps.length - 1, stepIndex + 1) })}
-                >
-                  <StepForwardIcon />
-                </IconButton>
-
-                <input
-                  className="board__scrub"
-                  type="range"
-                  min={0}
-                  max={Math.max(0, steps.length - 1)}
-                  value={stepIndex}
-                  onChange={(event) => {
-                    setPlaying(false);
-                    setPlayback({ step: Number(event.target.value) });
-                  }}
-                  aria-label="Traversal step"
-                />
-
-                <span className="board__stepcount tnum">
-                  {steps.length ? `${stepIndex + 1}/${steps.length}` : "—"}
-                </span>
-              </div>
-
-              <div className="board__readout">
-                <p className="board__note">{current?.note ?? "Nothing to walk yet."}</p>
-                {current && playback.algo !== "scan" && (
-                  <dl className="board__state">
-                    <div>
-                      <dt className="label">{playback.algo === "dfs" ? "Stack" : "Queue"}</dt>
-                      <dd className="tnum">{current.frontier.map(label).join(" ") || "·"}</dd>
-                    </div>
-                    <div>
-                      <dt className="label">Order</dt>
-                      <dd className="tnum">{current.order.map(label).join(" → ") || "·"}</dd>
-                    </div>
-                  </dl>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -1083,8 +1186,8 @@ function nextLabel(scene: Scene): string {
 }
 
 /* On an empty board, frame a comfortable working area in the middle rather
-   than the whole coordinate space: fitting all of 1600x1000 into a side panel
-   lands at the minimum zoom, where a dropped node is a speck. */
+   than the whole coordinate space: fitting all of it into a side panel lands
+   at the minimum zoom, where a dropped node is a speck. */
 const EMPTY_W = 760;
 const EMPTY_H = 480;
 const EMPTY_VIEW = {
@@ -1128,14 +1231,19 @@ function contentBounds(scene: Scene): { x: number; y: number; w: number; h: numb
         add(shape.x + shape.r, shape.y + shape.r);
         break;
       case "array":
-        add(shape.x, shape.y);
-        add(shape.x + shape.cell * shape.cells.length, shape.y + shape.cell * (CELL_H / CELL_W));
+      case "matrix": {
+        const { w, h } = gridSize(shape);
+        add(shape.x, shape.y - shape.cell * 0.4);
+        // Room for the index rail and any pointers hanging below.
+        add(shape.x + w, shape.y + h + shape.cell * 0.9);
         break;
+      }
       case "text":
         add(shape.x, shape.y);
         add(shape.x + shape.text.length * shape.size * 0.6, shape.y + shape.size * 1.4);
         break;
       case "edge":
+      case "pointer":
         break;
     }
   }
