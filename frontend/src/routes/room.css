@@ -5,11 +5,95 @@
   overflow: hidden;
 }
 
+/* The rail sits beside the splits, so focus mode never leaves a pane
+   unreachable: collapsing one turns it into a label on the left edge. */
 .room__main {
+  display: flex;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   background: var(--bg);
 }
+
+.room__main > .split,
+.room__main > .room__booting {
+  flex: 1;
+  min-width: 0;
+}
+
+.room__rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 34px;
+  padding: var(--s-2) 0;
+  background: var(--bg-raised);
+}
+
+/* A switch per pane. Icons rather than words: three vertical labels took the
+   rail to a width worth reclaiming, and the icons carry tooltips anyway. */
+.room__railbtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--fg-muted);
+  background: none;
+  border: var(--hair) solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: color var(--motion), background var(--motion), border-color var(--motion);
+}
+
+.room__railbtn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.room__railbtn:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+
+/* On = showing. The accent marks what is on screen, so the rail reads as the
+   current layout at a glance rather than as a row of buttons. */
+.room__railbtn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--bg-active);
+}
+
+.room__railbtn[data-off="true"] {
+  color: var(--fg-faint);
+}
+
+.room__railreset {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: auto;
+  padding: 0;
+  color: var(--fg-faint);
+  background: none;
+  border: var(--hair) solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.room__railreset:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.room__railreset svg {
+  width: 11px;
+  height: 11px;
+}
+
 
 .room__booting {
   display: flex;

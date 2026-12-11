@@ -139,3 +139,97 @@ export const PlusIcon = ({ className }: IconProps) => (
     <path d="M8 3v10M3 8h10" />
   </svg>
 );
+
+/* ── Board: structured tools and playback ────────────────────────────────── */
+
+export const CursorIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M3 2.5 12 7.6l-3.7 1.1L6.8 12.6Z" />
+  </svg>
+);
+
+export const NodeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="8" cy="8" r="4.6" />
+  </svg>
+);
+
+export const EdgeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="3.6" cy="12.4" r="2.1" />
+    <circle cx="12.4" cy="3.6" r="2.1" />
+    <path d="M5.2 10.8 10.8 5.2" />
+  </svg>
+);
+
+
+
+
+
+export const FitIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M2 5.5v-3h3M14 5.5v-3h-3M2 10.5v3h3M14 10.5v3h-3" />
+  </svg>
+);
+
+export const ZoomInIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="7.2" cy="7.2" r="4.4" />
+    <path d="M10.6 10.6 14 14M7.2 5.4v3.6M5.4 7.2h3.6" />
+  </svg>
+);
+
+export const ZoomOutIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="7.2" cy="7.2" r="4.4" />
+    <path d="M10.6 10.6 14 14M5.4 7.2h3.6" />
+  </svg>
+);
+
+export const ExpandIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M9.5 2.5H13.5V6.5M6.5 13.5H2.5V9.5M13.5 2.5 9 7M2.5 13.5 7 9" />
+  </svg>
+);
+
+export const CollapseIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M13 3 9 7V3.5M9 7h3.5M3 13l4-4v3.5M7 9H3.5" />
+  </svg>
+);
+
+export const PointerIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M8 2v7" />
+    <path d="m5 9 3 4 3-4Z" fill="currentColor" />
+  </svg>
+);
+
+export const MarkIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="1.5" y="1.5" width="6" height="6" rx="0.5" fill="currentColor" stroke="none" />
+    <rect x="8.5" y="1.5" width="6" height="6" rx="0.5" />
+    <rect x="1.5" y="8.5" width="6" height="6" rx="0.5" />
+    <rect x="8.5" y="8.5" width="6" height="6" rx="0.5" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const ProblemIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M3 2h7l3 3v9H3Z" />
+    <path d="M5.5 7.5h5M5.5 10.5h3" />
+  </svg>
+);
+
+export const CodeIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3" />
+  </svg>
+);
+
+export const BoardIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="1.5" y="2.5" width="13" height="9" rx="0.5" />
+    <path d="M8 11.5v2M5.5 13.5h5" />
+  </svg>
+);

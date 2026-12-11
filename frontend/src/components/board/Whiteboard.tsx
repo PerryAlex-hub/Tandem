@@ -1,23 +1,107 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoomSocket } from "../../lib/room-socket";
 import { IconButton, Label } from "../ui/primitives";
-import { ArrowIcon, EllipseIcon, EraserIcon, PenIcon, RectIcon, TextIcon, TrashIcon, UndoIcon } from "../ui/icons";
-import { BOARD_H, BOARD_W, PALETTE, type Shape, type Tool, drawShape, hitTest, newId, parseShape } from "./shapes";
+import {
+  ArrowIcon,
+  CursorIcon,
+  EdgeIcon,
+  EllipseIcon,
+  EraserIcon,
+  FitIcon,
+  MarkIcon,
+  NodeIcon,
+  PenIcon,
+  PlusIcon,
+  PointerIcon,
+  RectIcon,
+  TextIcon,
+  TrashIcon,
+  UndoIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from "../ui/icons";
+import {
+  BOARD_H,
+  BOARD_W,
+  NODE_R,
+  PALETTE,
+  type GridShape,
+  type NodeShape,
+  type Scene,
+  type Shape,
+  type Tool,
+  buildScene,
+  cellAt,
+  pointerAnchor,
+  cellOrigin,
+  cellText,
+  drawShape,
+  fillKey,
+  gridSize,
+  hitTest,
+  isShapeKey,
+  newId,
+  parseShape,
+  translate,
+  withCellText,
+} from "./shapes";
+import { RECIPES, type Structure, build } from "./builders";
 import "./Whiteboard.css";
 
-const TOOLS: { id: Tool; label: string; icon: typeof PenIcon }[] = [
-  { id: "pen", label: "Pen", icon: PenIcon },
-  { id: "rect", label: "Rectangle", icon: RectIcon },
-  { id: "ellipse", label: "Ellipse", icon: EllipseIcon },
-  { id: "arrow", label: "Arrow", icon: ArrowIcon },
-  { id: "text", label: "Text", icon: TextIcon },
-  { id: "eraser", label: "Eraser", icon: EraserIcon },
+const TOOLS: { id: Tool; label: string; icon: typeof PenIcon; hint: string }[] = [
+  { id: "select", label: "Select", icon: CursorIcon, hint: "V — move things, double-click to edit" },
+  { id: "node", label: "Node", icon: NodeIcon, hint: "N — drop a single node" },
+  { id: "edge", label: "Edge", icon: EdgeIcon, hint: "E — drag one node onto another" },
+  { id: "pointer", label: "Pointer", icon: PointerIcon, hint: "G — label a cell: i, j, left, slow" },
+  { id: "mark", label: "Mark", icon: MarkIcon, hint: "M — shade cells; click a shaded one to clear" },
+  { id: "pen", label: "Pen", icon: PenIcon, hint: "P" },
+  { id: "rect", label: "Rectangle", icon: RectIcon, hint: "R" },
+  { id: "ellipse", label: "Ellipse", icon: EllipseIcon, hint: "O" },
+  { id: "arrow", label: "Arrow", icon: ArrowIcon, hint: "L" },
+  { id: "text", label: "Text", icon: TextIcon, hint: "T" },
+  { id: "eraser", label: "Eraser", icon: EraserIcon, hint: "X" },
 ];
 
-const WIDTHS = [2, 4, 7];
+const SHORTCUTS: Record<string, Tool> = {
+  v: "select",
+  n: "node",
+  e: "edge",
+  g: "pointer",
+  m: "mark",
+  p: "pen",
+  r: "rect",
+  o: "ellipse",
+  l: "arrow",
+  t: "text",
+  x: "eraser",
+};
+
+const WIDTHS = [2, 3, 5];
 const ERASER_RADIUS = 10;
-/** Breathing room between the board sheet and the panel edges. */
-const STAGE_PAD = 12;
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 3;
+/** How often a drag writes to the CRDT, so the other side sees it move live
+ *  without one update per pointer event. */
+const DRAG_THROTTLE_MS = 50;
+
+interface View {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
+interface Editing {
+  kind: "text" | "node" | "cell" | "pointer" | "weight";
+  /** Board coordinates of the thing being edited. */
+  x: number;
+  y: number;
+  value: string;
+  targetId?: string;
+  index?: number;
+  row?: number;
+  /** Set when editing a marker that already exists, rather than adding one. */
+  existing?: string;
+}
 
 /* The shared whiteboard.
  *
@@ -25,64 +109,142 @@ const STAGE_PAD = 12;
  * The shape currently being drawn is local state and is painted on top, so a
  * stroke in progress never touches the CRDT — only the finished shape is
  * written, as one key. That keeps the number of updates on the wire
- * proportional to shapes drawn rather than to pointer-move events. */
+ * proportional to shapes drawn rather than to pointer-move events.
+ *
+ * The canvas fills its panel and the board is reached through a pan/zoom
+ * viewport. Structures are mostly not drawn by hand: the Insert panel takes
+ * the notation a problem already gives you and lays the whole thing out.
+ */
 export function Whiteboard({ socket }: { socket: RoomSocket }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  const [tool, setTool] = useState<Tool>("pen");
+  const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState<string>(PALETTE[1].value);
   const [width, setWidth] = useState(WIDTHS[1]!);
-  const [shapeCount, setShapeCount] = useState(0);
-  const [canvasBox, setCanvasBox] = useState({ left: 0, top: 0, width: 0, height: 0 });
+  const [directed, setDirected] = useState(true);
+  const [view, setView] = useState<View>({ scale: 1, tx: 0, ty: 0 });
+  const [version, setVersion] = useState(0);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [edgeFrom, setEdgeFrom] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
+  const [themeTick, setThemeTick] = useState(0);
+
+  const [insertOpen, setInsertOpen] = useState(false);
+  const [structure, setStructure] = useState<Structure>("tree");
+  const [input, setInput] = useState(RECIPES[0]!.sample);
+  const [buildError, setBuildError] = useState<string | null>(null);
 
   const draftRef = useRef<Shape | null>(null);
   const drawingRef = useRef(false);
-  // Ids this client created, newest last — so Undo removes your own work and
-  // never someone else's.
-  const mineRef = useRef<string[]>([]);
-  const [canUndo, setCanUndo] = useState(false);
+  const panRef = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
+  const dragRef = useRef<{ id: string; lastX: number; lastY: number; wroteAt: number } | null>(null);
+  const spaceRef = useRef(false);
+  /** Loose end of an edge being dragged, in board coordinates. */
+  const edgeToRef = useRef<{ x: number; y: number } | null>(null);
+  /** Cells already toggled in this mark drag, so one pass does not flicker. */
+  const markedRef = useRef<Set<string>>(new Set());
+  // Ids this client created, newest first — so Undo removes your own work and
+  // never someone else's. Generated structures go in as one batch.
+  const mineRef = useRef<string[][]>([]);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
-  const [textPrompt, setTextPrompt] = useState<{ x: number; y: number; value: string } | null>(null);
+  /* ── Scene ────────────────────────────────────────────────────────────── */
 
-  /** Logical board coordinates from a pointer event. */
-  const toBoard = useCallback((event: PointerEvent | React.PointerEvent): { x: number; y: number } => {
+  const scene = useMemo<Scene>(() => {
+    const styles = wrapRef.current ? getComputedStyle(wrapRef.current) : null;
+    const surface = styles?.getPropertyValue("--bg-panel").trim() || "#121214";
+    const muted = styles?.getPropertyValue("--fg-muted").trim() || "#8a8a94";
+    const ink = styles?.getPropertyValue("--fg").trim() || "#e8e8ee";
+    const light = document.documentElement.dataset.theme === "light";
+    return buildScene(
+      socket.boardObjects.entries() as Iterable<[string, string]>,
+      surface,
+      muted,
+      ink,
+      light,
+    );
+    // version changes on every board edit; themeTick on a light/dark switch.
+  }, [socket, version, themeTick]);
+
+  /* ── Coordinate conversion ───────────────────────────────────────────── */
+
+  const toBoard = useCallback((event: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
+    const { scale, tx, ty } = viewRef.current;
     return {
-      x: ((event.clientX - rect.left) / rect.width) * BOARD_W,
-      y: ((event.clientY - rect.top) / rect.height) * BOARD_H,
+      x: (event.clientX - rect.left - tx) / scale,
+      y: (event.clientY - rect.top - ty) / scale,
     };
   }, []);
 
-  /** Repaint everything: committed shapes, then the draft on top. */
+  /* ── Rendering ───────────────────────────────────────────────────────── */
+
   const render = useCallback(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const { scale, tx, ty } = viewRef.current;
+
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Scale the logical board onto the backing store, accounting for DPR, so
-    // strokes stay crisp on a high-density display.
-    const scale = canvas.width / BOARD_W;
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    drawGrid(ctx, canvas.width / dpr, canvas.height / dpr, viewRef.current, dpr, scene.muted);
 
-    for (const raw of socket.boardObjects.values()) {
-      const shape = parseShape(raw);
-      if (shape) drawShape(ctx, shape);
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * tx, dpr * ty);
+
+    for (const shape of scene.shapes) drawShape(ctx, shape, scene);
+    if (draftRef.current) drawShape(ctx, draftRef.current, scene);
+
+    const accent = scene.light ? "#4e7a00" : "#cdfa50";
+
+    // A ring around the selected shape, and around the node an edge starts
+    // from, so it is obvious what the next drag will connect to.
+    const ring = (id: string | null, dash: boolean) => {
+      if (!id) return;
+      const shape = scene.shapes.find((s) => s.id === id);
+      if (!shape) return;
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5 / scale;
+      ctx.setLineDash(dash ? [6 / scale, 4 / scale] : []);
+      if (shape.kind === "node") {
+        ctx.beginPath();
+        ctx.arc(shape.x, shape.y, shape.r + 6, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (shape.kind === "array" || shape.kind === "matrix") {
+        const { w, h } = gridSize(shape);
+        ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
+      }
+      ctx.restore();
+    };
+    ring(selected, false);
+    ring(edgeFrom, true);
+
+    // The edge being dragged, from its source node to the cursor.
+    const source = edgeFrom ? scene.nodes.get(edgeFrom) : undefined;
+    if (source && edgeToRef.current) {
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5 / scale;
+      ctx.setLineDash([6 / scale, 4 / scale]);
+      ctx.beginPath();
+      ctx.moveTo(source.x, source.y);
+      ctx.lineTo(edgeToRef.current.x, edgeToRef.current.y);
+      ctx.stroke();
+      ctx.restore();
     }
+  }, [scene, selected, edgeFrom]);
 
-    if (draftRef.current) drawShape(ctx, draftRef.current);
-  }, [socket]);
-
-  /* Size the backing store to the stage, at device pixel ratio.
-   *
-   * The canvas is absolutely positioned so it contributes nothing to the
-   * stage's own size. Were it in flow, growing the canvas would grow the
-   * stage, which would grow the canvas again — a ResizeObserver feedback loop
-   * that walks the board off the side of the panel. */
+  /* Size the backing store to the stage. The canvas is absolutely positioned
+   * so it contributes nothing to the stage's own size — were it in flow,
+   * growing the canvas would grow the stage, which would grow the canvas
+   * again, a ResizeObserver feedback loop. */
   useEffect(() => {
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
@@ -90,29 +252,12 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
 
     const resize = () => {
       const rect = wrap.getBoundingClientRect();
-      const available = { w: rect.width - STAGE_PAD * 2, h: rect.height - STAGE_PAD * 2 };
-      if (available.w <= 0 || available.h <= 0) return;
-
-      // Fit the board's aspect ratio inside the available space.
-      const scale = Math.min(available.w / BOARD_W, available.h / BOARD_H);
-      const cssWidth = Math.max(1, Math.floor(BOARD_W * scale));
-      const cssHeight = Math.max(1, Math.floor(BOARD_H * scale));
+      if (rect.width <= 0 || rect.height <= 0) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-      canvas.style.width = `${cssWidth}px`;
-      canvas.style.height = `${cssHeight}px`;
-      canvas.width = Math.floor(cssWidth * dpr);
-      canvas.height = Math.floor(cssHeight * dpr);
-
-      // The text overlay is positioned against the canvas, not the stage, so
-      // it needs the canvas's placement within it.
-      setCanvasBox({
-        left: (rect.width - cssWidth) / 2,
-        top: (rect.height - cssHeight) / 2,
-        width: cssWidth,
-        height: cssHeight,
-      });
-
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
       render();
     };
 
@@ -122,39 +267,300 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     return () => observer.disconnect();
   }, [render]);
 
-  /* Redraw on any remote or local change to the shared map. */
   useEffect(() => {
-    const onChange = () => {
-      setShapeCount(socket.boardObjects.size);
-      // Keep the undo stack honest if someone else cleared the board.
-      mineRef.current = mineRef.current.filter((id) => socket.boardObjects.has(id));
-      setCanUndo(mineRef.current.length > 0);
-      render();
-    };
+    render();
+  }, [render, view]);
 
-    socket.boardObjects.observe(onChange);
-    onChange();
-    return () => socket.boardObjects.unobserve(onChange);
-  }, [socket, render]);
+  /* Redraw whenever anyone changes the board. */
+  useEffect(() => {
+    const bump = () => setVersion((v) => v + 1);
+    socket.boardObjects.observe(bump);
+    bump();
+    return () => socket.boardObjects.unobserve(bump);
+  }, [socket]);
 
-  const commit = useCallback(
-    (shape: Shape) => {
-      socket.boardObjects.set(shape.id, JSON.stringify(shape));
-      mineRef.current.push(shape.id);
-      setCanUndo(true);
+  /* The canvas paints with resolved colours, so it has to be told when the
+     theme flips — CSS variables alone cannot reach into a bitmap. */
+  useEffect(() => {
+    const observer = new MutationObserver(() => setThemeTick((t) => t + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
+  /* ── Viewport ────────────────────────────────────────────────────────── */
+
+  const fit = useCallback(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const bounds = contentBounds(scene);
+
+    // Fitting zooms out to bring everything into view, but never in past 1:1 —
+    // blowing three nodes up to fill a panel is disorienting, not helpful.
+    const scale = clamp(
+      Math.min(rect.width / (bounds.w + 120), rect.height / (bounds.h + 120)),
+      MIN_SCALE,
+      1,
+    );
+    setView({
+      scale,
+      tx: rect.width / 2 - (bounds.x + bounds.w / 2) * scale,
+      ty: rect.height / 2 - (bounds.y + bounds.h / 2) * scale,
+    });
+  }, [scene]);
+
+  // Frame the board once on mount, so an empty room opens on a sensible area
+  // rather than at an arbitrary corner.
+  const didFit = useRef(false);
+  useEffect(() => {
+    if (didFit.current || !wrapRef.current) return;
+    didFit.current = true;
+    fit();
+  }, [fit]);
+
+  /* Fitting after an insert has to wait for the scene to catch up. `fit`
+     closes over the scene it was built with, so calling it in the same tick
+     as the write would frame the board as it was *before* the structure
+     landed. This runs once `fit` has been rebuilt against the new scene. */
+  const wantsFit = useRef(false);
+  useEffect(() => {
+    if (!wantsFit.current) return;
+    wantsFit.current = false;
+    fit();
+  }, [fit]);
+
+  const zoomBy = useCallback((factor: number, originX?: number, originY?: number) => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const cx = originX ?? rect.width / 2;
+    const cy = originY ?? rect.height / 2;
+
+    setView((v) => {
+      const scale = clamp(v.scale * factor, MIN_SCALE, MAX_SCALE);
+      const k = scale / v.scale;
+      // Keep the point under the cursor fixed while the scale changes.
+      return { scale, tx: cx - (cx - v.tx) * k, ty: cy - (cy - v.ty) * k };
+    });
+  }, []);
+
+  function onWheel(event: React.WheelEvent<HTMLCanvasElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (event.ctrlKey || event.metaKey) {
+      zoomBy(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX - rect.left, event.clientY - rect.top);
+      return;
+    }
+    setView((v) => ({ ...v, tx: v.tx - event.deltaX, ty: v.ty - event.deltaY }));
+  }
+
+  /* ── Writing ─────────────────────────────────────────────────────────── */
+
+  /** The shape as the document currently has it, not as the last render saw
+   *  it. Anything that writes a whole shape back has to start from this. */
+  const liveShape = useCallback(
+    (id: string): Shape | null => {
+      const raw = socket.boardObjects.get(id);
+      return raw ? parseShape(raw) : null;
     },
     [socket],
   );
 
-  /* ── Pointer handling ─────────────────────────────────────────────────── */
+  const commit = useCallback(
+    (shape: Shape, mine = true) => {
+      socket.boardObjects.set(shape.id, JSON.stringify(shape));
+      if (mine) {
+        mineRef.current.push([shape.id]);
+        setCanUndo(true);
+      }
+    },
+    [socket],
+  );
+
+  /* ── Insert ──────────────────────────────────────────────────────────── */
+
+  function insertStructure() {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const { scale, tx, ty } = viewRef.current;
+
+    // Anchor near the top-left of what is currently on screen, so the new
+    // structure lands where you are looking rather than off at the origin.
+    const origin = { x: (rect.width * 0.18 - tx) / scale, y: (rect.height * 0.2 - ty) / scale };
+
+    const result = build(structure, input, {
+      ...origin,
+      author: socket.participantId,
+      color,
+      width,
+    });
+
+    if (result.error) {
+      setBuildError(result.error);
+      return;
+    }
+
+    // One transaction: the whole structure arrives on the other side at once,
+    // rather than as a flicker of loose nodes that then grow edges.
+    socket.boardDoc.transact(() => {
+      for (const shape of result.shapes) socket.boardObjects.set(shape.id, JSON.stringify(shape));
+    });
+
+    mineRef.current.push(result.shapes.map((shape) => shape.id));
+    setCanUndo(true);
+    setBuildError(null);
+    setInsertOpen(false);
+    wantsFit.current = true;
+  }
+
+  function pickStructure(next: Structure) {
+    const recipe = RECIPES.find((item) => item.id === next)!;
+    // Swap the sample too, unless the box holds something the person typed.
+    const samples = RECIPES.map((item) => item.sample);
+    if (!input.trim() || samples.includes(input.trim())) setInput(recipe.sample);
+    setStructure(next);
+    setBuildError(null);
+  }
+
+  /* ── Keyboard ────────────────────────────────────────────────────────── */
+
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+
+    const down = (event: KeyboardEvent) => {
+      if (event.code === "Space") spaceRef.current = true;
+      if (isTyping(event.target)) {
+        if (event.key === "Escape") setInsertOpen(false);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      const next = SHORTCUTS[event.key.toLowerCase()];
+      if (next) {
+        setTool(next);
+        setEdgeFrom(null);
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape") {
+        setEdgeFrom(null);
+        setSelected(null);
+        setEditing(null);
+        setInsertOpen(false);
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code === "Space") spaceRef.current = false;
+    };
+
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+
+  /* ── Pointer handling ────────────────────────────────────────────────── */
+
+  function topmostAt(x: number, y: number): Shape | null {
+    // Reverse order, so the thing drawn last (and so on top) wins.
+    for (let i = scene.shapes.length - 1; i >= 0; i -= 1) {
+      const shape = scene.shapes[i]!;
+      if (hitTest(shape, x, y, 4, scene)) return shape;
+    }
+    return null;
+  }
+
+  function gridAt(x: number, y: number): { grid: GridShape; index: number; row: number } | null {
+    for (let i = scene.shapes.length - 1; i >= 0; i -= 1) {
+      const shape = scene.shapes[i]!;
+      if (shape.kind !== "array" && shape.kind !== "matrix") continue;
+      const cell = cellAt(shape, x, y);
+      if (cell) return { grid: shape, index: cell.index, row: cell.row };
+    }
+    return null;
+  }
 
   function onPointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
-    if (event.button !== 0) return;
-    const point = toBoard(event);
+    const panning = event.button === 1 || spaceRef.current;
+    if (event.button !== 0 && !panning) return;
     event.currentTarget.setPointerCapture(event.pointerId);
 
+    if (panning) {
+      panRef.current = { x: event.clientX, y: event.clientY, tx: view.tx, ty: view.ty };
+      return;
+    }
+
+    const point = toBoard(event);
+
+    if (tool === "node") {
+      commit({
+        id: newId(),
+        author: socket.participantId,
+        color,
+        width,
+        kind: "node",
+        x: point.x,
+        y: point.y,
+        label: nextLabel(scene),
+        r: NODE_R,
+      } satisfies NodeShape);
+      return;
+    }
+
+    if (tool === "pointer") {
+      const cell = gridAt(point.x, point.y);
+      if (!cell) return;
+      const at = pointerAnchor(cell.grid, cell.index, cell.row);
+      setEditing({
+        kind: "pointer",
+        x: at.x,
+        y: at.y + cell.grid.cell * 0.4,
+        value: "",
+        targetId: cell.grid.id,
+        index: cell.index,
+        row: cell.row,
+      });
+      return;
+    }
+
+    if (tool === "mark") {
+      drawingRef.current = true;
+      markedRef.current = new Set();
+      markCell(point.x, point.y);
+      return;
+    }
+
+    // Edges are dragged from one node to another rather than clicked twice.
+    // Click-to-click needs a rule for what the second click means, and every
+    // such rule is wrong half the time: chaining suits a path and ruins a
+    // tree. A drag says both ends in one gesture.
+    if (tool === "edge") {
+      const hit = topmostAt(point.x, point.y);
+      if (!hit || hit.kind !== "node") {
+        setEdgeFrom(null);
+        return;
+      }
+      drawingRef.current = true;
+      edgeToRef.current = point;
+      setEdgeFrom(hit.id);
+      return;
+    }
+
+    if (tool === "select") {
+      const hit = topmostAt(point.x, point.y);
+      setSelected(hit?.id ?? null);
+      if (hit && hit.kind !== "edge" && hit.kind !== "pointer") {
+        dragRef.current = { id: hit.id, lastX: point.x, lastY: point.y, wroteAt: 0 };
+      }
+      return;
+    }
+
     if (tool === "text") {
-      setTextPrompt({ x: point.x, y: point.y, value: "" });
+      setEditing({ kind: "text", x: point.x, y: point.y, value: "" });
       return;
     }
 
@@ -166,20 +572,59 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     }
 
     const base = { id: newId(), author: socket.participantId, color, width };
-
     draftRef.current =
       tool === "pen"
         ? { ...base, kind: "path", points: [point.x, point.y] }
         : tool === "arrow"
           ? { ...base, kind: "arrow", x1: point.x, y1: point.y, x2: point.x, y2: point.y }
-          : { ...base, kind: tool, x: point.x, y: point.y, w: 0, h: 0 };
+          : { ...base, kind: tool === "rect" ? "rect" : "ellipse", x: point.x, y: point.y, w: 0, h: 0 };
 
     render();
   }
 
   function onPointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (panRef.current) {
+      const pan = panRef.current;
+      setView((v) => ({ ...v, tx: pan.tx + (event.clientX - pan.x), ty: pan.ty + (event.clientY - pan.y) }));
+      return;
+    }
+
+    const drag = dragRef.current;
+    if (drag) {
+      const point = toBoard(event);
+      const raw = socket.boardObjects.get(drag.id);
+      const shape = raw ? parseShape(raw) : null;
+      if (shape) {
+        const moved = translate(shape, point.x - drag.lastX, point.y - drag.lastY);
+        drag.lastX = point.x;
+        drag.lastY = point.y;
+        // Throttled so a drag is a handful of updates, not hundreds, while
+        // still moving live on the other side.
+        const now = performance.now();
+        if (now - drag.wroteAt > DRAG_THROTTLE_MS) {
+          drag.wroteAt = now;
+          socket.boardObjects.set(drag.id, JSON.stringify(moved));
+        } else {
+          draftRef.current = moved;
+          render();
+        }
+      }
+      return;
+    }
+
     if (!drawingRef.current) return;
     const point = toBoard(event);
+
+    if (tool === "edge") {
+      edgeToRef.current = point;
+      render();
+      return;
+    }
+
+    if (tool === "mark") {
+      markCell(point.x, point.y);
+      return;
+    }
 
     if (tool === "eraser") {
       erase(point.x, point.y);
@@ -203,8 +648,47 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
   }
 
   function onPointerUp() {
+    panRef.current = null;
+
+    const drag = dragRef.current;
+    if (drag) {
+      // Flush whatever the throttle held back.
+      if (draftRef.current) {
+        socket.boardObjects.set(drag.id, JSON.stringify(draftRef.current));
+        draftRef.current = null;
+      }
+      dragRef.current = null;
+      return;
+    }
+
     if (!drawingRef.current) return;
     drawingRef.current = false;
+
+    if (tool === "edge") {
+      const end = edgeToRef.current;
+      edgeToRef.current = null;
+      const hit = end ? topmostAt(end.x, end.y) : null;
+      if (edgeFrom && hit?.kind === "node" && hit.id !== edgeFrom) {
+        commit({
+          id: newId(),
+          author: socket.participantId,
+          color,
+          width,
+          kind: "edge",
+          from: edgeFrom,
+          to: hit.id,
+          directed,
+        });
+      }
+      setEdgeFrom(null);
+      render();
+      return;
+    }
+
+    if (tool === "mark") {
+      markedRef.current = new Set();
+      return;
+    }
 
     const draft = draftRef.current;
     draftRef.current = null;
@@ -219,27 +703,196 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
             : draft.kind === "rect" || draft.kind === "ellipse"
               ? Math.abs(draft.w) > 4 && Math.abs(draft.h) > 4
               : true;
-
       if (meaningful) commit(draft);
     }
 
     render();
   }
 
+  function onDoubleClick(event: React.MouseEvent<HTMLCanvasElement>) {
+    const point = toBoard(event);
+
+    // A cell wins over the structure that contains it, so double-clicking a
+    // grid edits the one value you aimed at.
+    const cell = gridAt(point.x, point.y);
+    if (cell) {
+      const at = cellOrigin(cell.grid, cell.index, cell.row);
+      setEditing({
+        kind: "cell",
+        x: at.x + cell.grid.cell / 2,
+        y: at.y + cell.grid.cell / 2,
+        value: cellText(cell.grid, cell.index, cell.row),
+        targetId: cell.grid.id,
+        index: cell.index,
+        row: cell.row,
+      });
+      return;
+    }
+
+    const hit = topmostAt(point.x, point.y);
+    if (!hit) return;
+
+    if (hit.kind === "node") {
+      setEditing({ kind: "node", x: hit.x, y: hit.y, value: hit.label, targetId: hit.id });
+    } else if (hit.kind === "text") {
+      setEditing({ kind: "text", x: hit.x, y: hit.y, value: hit.text, targetId: hit.id });
+    } else if (hit.kind === "edge") {
+      const a = scene.nodes.get(hit.from);
+      const b = scene.nodes.get(hit.to);
+      if (!a || !b) return;
+      setEditing({
+        kind: "weight",
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        value: hit.weight ?? "",
+        targetId: hit.id,
+      });
+    } else if (hit.kind === "pointer") {
+      const grid = scene.grids.get(hit.target);
+      if (!grid) return;
+      const at = pointerAnchor(grid, hit.index, hit.row ?? 0);
+      setEditing({
+        kind: "pointer",
+        x: at.x,
+        y: at.y + grid.cell * 0.4,
+        value: hit.label,
+        targetId: grid.id,
+        index: hit.index,
+        row: hit.row ?? 0,
+        // Reuse the existing marker rather than stacking a second one.
+        existing: hit.id,
+      });
+    }
+  }
+
+  /** Shade or unshade the cell under the point with the current ink. */
+  function markCell(x: number, y: number) {
+    const cell = gridAt(x, y);
+    if (!cell) return;
+
+    const key = fillKey(cell.grid, cell.index, cell.row);
+    const guard = `${cell.grid.id}:${key}`;
+    if (markedRef.current.has(guard)) return;
+    markedRef.current.add(guard);
+
+    /* Read the grid back from the document rather than from `scene`. A drag
+       marks several cells before React re-renders, so every one of those
+       calls would otherwise start from the same stale copy and the last write
+       would drop the fills the earlier ones added. */
+    const live = liveShape(cell.grid.id);
+    if (!live || (live.kind !== "array" && live.kind !== "matrix")) return;
+
+    const fills = { ...(live.fills ?? {}) };
+    if (fills[key] === color) delete fills[key];
+    else fills[key] = color;
+
+    socket.boardObjects.set(live.id, JSON.stringify({ ...live, fills }));
+  }
+
   function erase(x: number, y: number) {
-    // One transaction per erase pass, so a drag that crosses several shapes
-    // becomes a single update rather than one per shape.
+    // Snapshot first: this deletes as it goes, and mutating the map underneath
+    // its own iterator is asking for trouble.
+    const entries = [...socket.boardObjects.entries()].filter(([id]) => isShapeKey(id));
+    const doomed = new Set<string>();
+
+    for (const [id, raw] of entries) {
+      const shape = parseShape(raw as string);
+      if (shape && hitTest(shape, x, y, ERASER_RADIUS, scene)) doomed.add(id);
+    }
+    if (!doomed.size) return;
+
+    // Erasing a node takes its edges with it, and erasing a structure takes
+    // its pointers — otherwise the board keeps references that can never be
+    // drawn and the model is quietly wrong.
+    for (const [id, raw] of entries) {
+      const shape = parseShape(raw as string);
+      if (!shape || doomed.has(id)) continue;
+      const orphaned =
+        (shape.kind === "edge" && (doomed.has(shape.from) || doomed.has(shape.to))) ||
+        (shape.kind === "pointer" && doomed.has(shape.target));
+      if (orphaned) doomed.add(id);
+    }
+
+    // One transaction, so a drag across several shapes is a single update.
     socket.boardDoc.transact(() => {
-      for (const [id, raw] of socket.boardObjects.entries()) {
-        const shape = parseShape(raw);
-        if (shape && hitTest(shape, x, y, ERASER_RADIUS)) socket.boardObjects.delete(id);
-      }
+      for (const id of doomed) socket.boardObjects.delete(id);
     });
   }
 
+  function commitEditing() {
+    if (!editing) return;
+    const value = editing.value.trim();
+    const { existing } = editing;
+
+    const patch = (id: string, change: (shape: Shape) => Shape | null) => {
+      const raw = socket.boardObjects.get(id);
+      const shape = raw ? parseShape(raw) : null;
+      if (!shape) return;
+      const next = change(shape);
+      if (next) socket.boardObjects.set(id, JSON.stringify(next));
+      else socket.boardObjects.delete(id);
+    };
+
+    if (editing.kind === "text") {
+      if (editing.targetId) {
+        patch(editing.targetId, (shape) =>
+          shape.kind === "text" ? (value ? { ...shape, text: value } : null) : shape,
+        );
+      } else if (value) {
+        commit({
+          id: newId(),
+          author: socket.participantId,
+          color,
+          width,
+          kind: "text",
+          x: editing.x,
+          y: editing.y,
+          text: value,
+          size: 14 + width * 3,
+        });
+      }
+    } else if (editing.kind === "node" && editing.targetId) {
+      patch(editing.targetId, (shape) => (shape.kind === "node" ? { ...shape, label: value } : shape));
+    } else if (editing.kind === "weight" && editing.targetId) {
+      patch(editing.targetId, (shape) =>
+        shape.kind === "edge" ? { ...shape, weight: value || undefined } : shape,
+      );
+    } else if (editing.kind === "cell" && editing.targetId && editing.index !== undefined) {
+      patch(editing.targetId, (shape) =>
+        shape.kind === "array" || shape.kind === "matrix"
+          ? withCellText(shape, editing.index!, editing.row ?? 0, value)
+          : shape,
+      );
+    } else if (editing.kind === "pointer" && editing.targetId && editing.index !== undefined) {
+      if (existing) {
+        patch(existing, (shape) =>
+          shape.kind === "pointer" ? (value ? { ...shape, label: value } : null) : shape,
+        );
+      } else if (value) {
+        commit({
+          id: newId(),
+          author: socket.participantId,
+          color,
+          width,
+          kind: "pointer",
+          target: editing.targetId,
+          index: editing.index,
+          row: editing.row || undefined,
+          label: value,
+        });
+      }
+    }
+
+    setEditing(null);
+  }
+
   function undo() {
-    const id = mineRef.current.pop();
-    if (id) socket.boardObjects.delete(id);
+    const batch = mineRef.current.pop();
+    if (batch) {
+      socket.boardDoc.transact(() => {
+        for (const id of batch) socket.boardObjects.delete(id);
+      });
+    }
     setCanUndo(mineRef.current.length > 0);
   }
 
@@ -249,34 +902,65 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     });
     mineRef.current = [];
     setCanUndo(false);
+    setSelected(null);
+    setEdgeFrom(null);
   }
 
-  function commitText() {
-    if (!textPrompt) return;
-    const text = textPrompt.value.trim();
-    if (text) {
-      commit({
-        id: newId(),
-        author: socket.participantId,
-        color,
-        width,
-        kind: "text",
-        x: textPrompt.x,
-        y: textPrompt.y,
-        text,
-        size: 14 + width * 3,
-      });
+  function resizeGrid(delta: number) {
+    if (!selected) return;
+    const grid = liveShape(selected);
+    if (!grid || (grid.kind !== "array" && grid.kind !== "matrix")) return;
+
+    if (grid.kind === "array") {
+      const cells = [...grid.cells];
+      if (delta > 0) cells.push("");
+      else if (cells.length > 1) cells.pop();
+      socket.boardObjects.set(grid.id, JSON.stringify({ ...grid, cells }));
+      return;
     }
-    setTextPrompt(null);
+
+    const rows = grid.rows.map((row) => [...row]);
+    if (delta > 0) rows.forEach((row) => row.push(""));
+    else if ((rows[0]?.length ?? 0) > 1) rows.forEach((row) => row.pop());
+    socket.boardObjects.set(grid.id, JSON.stringify({ ...grid, rows }));
   }
+
+  const selectedGrid = selected ? scene.grids.get(selected) : undefined;
+  const recipe = RECIPES.find((item) => item.id === structure)!;
+
+  /* ── Screen position of the inline editor ────────────────────────────── */
+  const editorPos = editing
+    ? { left: editing.x * view.scale + view.tx, top: editing.y * view.scale + view.ty }
+    : null;
 
   return (
     <div className="board">
       {/* ── Toolbar ───────────────────────────────────────────────────── */}
       <div className="board__bar hair-b">
+        <button
+          type="button"
+          className="board__insert"
+          data-active={insertOpen}
+          onClick={() => setInsertOpen((open) => !open)}
+          title="Build a structure from its notation"
+        >
+          <PlusIcon />
+          Insert
+        </button>
+
+        <div className="board__sep" />
+
         <div className="board__group">
-          {TOOLS.map(({ id, label, icon: Icon }) => (
-            <IconButton key={id} label={label} active={tool === id} onClick={() => setTool(id)}>
+          {TOOLS.map(({ id, label: name, icon: Icon, hint }) => (
+            <IconButton
+              key={id}
+              label={`${name} · ${hint}`}
+              active={tool === id}
+              onClick={() => {
+                setTool(id);
+                setEdgeFrom(null);
+              }}
+            >
               <Icon />
             </IconButton>
           ))}
@@ -288,13 +972,14 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
           {PALETTE.map((swatch) => (
             <button
               key={swatch.value}
+              type="button"
               className="board__swatch"
-              data-active={color === swatch.value || undefined}
-              style={{ background: swatch.value }}
+              data-active={color === swatch.value}
+              /* The swatch shows the ink as this theme will actually draw it. */
+              style={{ background: scene.light ? swatch.light : swatch.value }}
               onClick={() => setColor(swatch.value)}
               aria-label={swatch.name}
               title={swatch.name}
-              type="button"
             />
           ))}
         </div>
@@ -305,33 +990,56 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
           {WIDTHS.map((value) => (
             <button
               key={value}
+              type="button"
               className="board__width"
-              data-active={width === value || undefined}
+              data-active={width === value}
               onClick={() => setWidth(value)}
               aria-label={`Stroke ${value}`}
               title={`Stroke ${value}`}
-              type="button"
             >
-              <span style={{ width: value * 2 + 4, height: value, background: "currentColor" }} />
+              <span style={{ height: value }} />
             </button>
           ))}
         </div>
 
         <div className="board__spacer" />
 
+        {tool === "edge" && (
+          <button
+            type="button"
+            className="board__toggle"
+            data-active={directed}
+            onClick={() => setDirected((d) => !d)}
+            title="Directed edges carry an arrowhead"
+          >
+            {directed ? "directed" : "undirected"}
+          </button>
+        )}
+
+        {selectedGrid && (
+          <div className="board__group">
+            <button type="button" className="board__toggle" onClick={() => resizeGrid(-1)} title="Remove a column">
+              −
+            </button>
+            <button type="button" className="board__toggle" onClick={() => resizeGrid(1)} title="Add a column">
+              +
+            </button>
+          </div>
+        )}
+
         <div className="board__group">
-          <span className="label tnum board__count">{shapeCount}</span>
-          <IconButton label="Undo your last shape" onClick={undo} disabled={!canUndo}>
+          <span className="board__count tnum">{scene.shapes.length}</span>
+          <IconButton label="Undo your last change" disabled={!canUndo} onClick={undo}>
             <UndoIcon />
           </IconButton>
-          <IconButton label="Clear the board for everyone" onClick={clearAll} disabled={shapeCount === 0}>
+          <IconButton label="Clear the board for everyone" onClick={clearAll}>
             <TrashIcon />
           </IconButton>
         </div>
       </div>
 
-      {/* ── Canvas ────────────────────────────────────────────────────── */}
-      <div className="board__stage dotgrid" ref={wrapRef}>
+      {/* ── Stage ─────────────────────────────────────────────────────── */}
+      <div className="board__stage" ref={wrapRef}>
         <canvas
           ref={canvasRef}
           className="board__canvas"
@@ -340,38 +1048,238 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onDoubleClick={onDoubleClick}
+          onWheel={onWheel}
         />
 
-        {shapeCount === 0 && !textPrompt && (
-          <div className="board__hint">
-            <Label>Draw to explain · everyone sees it live</Label>
+        {editing && editorPos && (
+          <div className="board__editor" style={editorPos}>
+            <input
+              autoFocus
+              value={editing.value}
+              maxLength={editing.kind === "text" ? 120 : 8}
+              onChange={(event) => setEditing({ ...editing, value: event.target.value })}
+              onBlur={commitEditing}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") commitEditing();
+                if (event.key === "Escape") setEditing(null);
+              }}
+              placeholder={
+                editing.kind === "cell"
+                  ? "value"
+                  : editing.kind === "pointer"
+                    ? "i"
+                    : editing.kind === "weight"
+                      ? "weight"
+                      : editing.kind === "node"
+                        ? "label"
+                        : "text"
+              }
+            />
           </div>
         )}
 
-        {textPrompt && (
-          <div
-            className="board__textinput"
-            style={{
-              left: canvasBox.left + (textPrompt.x / BOARD_W) * canvasBox.width,
-              top: canvasBox.top + (textPrompt.y / BOARD_H) * canvasBox.height,
-            }}
-          >
-            <input
-              autoFocus
-              value={textPrompt.value}
-              onChange={(e) => setTextPrompt({ ...textPrompt, value: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitText();
-                if (e.key === "Escape") setTextPrompt(null);
+        {/* ── Insert panel ────────────────────────────────────────────── */}
+        {insertOpen && (
+          <div className="board__build">
+            <header className="board__buildhead">
+              <Label>Build from notation</Label>
+              <button type="button" onClick={() => setInsertOpen(false)} aria-label="Close">
+                ×
+              </button>
+            </header>
+
+            <div className="board__recipes">
+              {RECIPES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="board__toggle"
+                  data-active={structure === item.id}
+                  onClick={() => pickStructure(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <p className="board__buildhint">{recipe.hint}</p>
+
+            <textarea
+              className="board__buildinput"
+              value={input}
+              spellCheck={false}
+              rows={structure === "graph" || structure === "matrix" ? 5 : 2}
+              onChange={(event) => {
+                setInput(event.target.value);
+                setBuildError(null);
               }}
-              onBlur={commitText}
-              placeholder="Type, then Enter"
-              style={{ color }}
-              aria-label="Whiteboard text"
+              onKeyDown={(event) => {
+                // Enter builds; Shift+Enter is a newline, which the edge-list
+                // and matrix formats need.
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  insertStructure();
+                }
+              }}
             />
+
+            {buildError && <p className="board__builderror">{buildError}</p>}
+
+            <div className="board__buildfoot">
+              <span className="board__buildkey">Enter to build</span>
+              <button type="button" className="board__buildgo" onClick={insertStructure}>
+                Build
+              </button>
+            </div>
           </div>
+        )}
+
+        <div className="board__viewctl">
+          <IconButton label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+            <ZoomOutIcon />
+          </IconButton>
+          <span className="board__zoomlevel tnum">{Math.round(view.scale * 100)}%</span>
+          <IconButton label="Zoom in" onClick={() => zoomBy(1.2)}>
+            <ZoomInIcon />
+          </IconButton>
+          <IconButton label="Fit the drawing to the panel" onClick={fit}>
+            <FitIcon />
+          </IconButton>
+        </div>
+
+        {!scene.shapes.length && !insertOpen && (
+          <div className="board__hint">
+            <Label>Draw to explain</Label>
+            <p>
+              Paste the problem's own notation into <strong>Insert</strong> and it lays out the tree,
+              list, graph or grid for you. Then annotate: <kbd>G</kbd> labels a cell, <kbd>M</kbd>{" "}
+              shades one.
+            </p>
+          </div>
+        )}
+
+        {edgeFrom && (
+          <div className="board__nudge">Drag onto another node to connect them</div>
         )}
       </div>
     </div>
   );
+}
+
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+/** A, B, … Z, A1, B1, … — short enough to read inside a circle. */
+function nextLabel(scene: Scene): string {
+  const used = new Set([...scene.nodes.values()].map((n) => n.label));
+  for (let round = 0; round < 50; round += 1) {
+    for (let i = 0; i < 26; i += 1) {
+      const candidate = String.fromCharCode(65 + i) + (round ? round : "");
+      if (!used.has(candidate)) return candidate;
+    }
+  }
+  return "?";
+}
+
+/* On an empty board, frame a comfortable working area in the middle rather
+   than the whole coordinate space: fitting all of it into a side panel lands
+   at the minimum zoom, where a dropped node is a speck. */
+const EMPTY_W = 760;
+const EMPTY_H = 480;
+const EMPTY_VIEW = {
+  x: (BOARD_W - EMPTY_W) / 2,
+  y: (BOARD_H - EMPTY_H) / 2,
+  w: EMPTY_W,
+  h: EMPTY_H,
+};
+
+function contentBounds(scene: Scene): { x: number; y: number; w: number; h: number } {
+  if (!scene.shapes.length) return EMPTY_VIEW;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const add = (x: number, y: number) => {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  };
+
+  for (const shape of scene.shapes) {
+    switch (shape.kind) {
+      case "path":
+        for (let i = 0; i < shape.points.length; i += 2) add(shape.points[i]!, shape.points[i + 1]!);
+        break;
+      case "arrow":
+        add(shape.x1, shape.y1);
+        add(shape.x2, shape.y2);
+        break;
+      case "rect":
+      case "ellipse":
+        add(shape.x, shape.y);
+        add(shape.x + shape.w, shape.y + shape.h);
+        break;
+      case "node":
+        add(shape.x - shape.r, shape.y - shape.r);
+        add(shape.x + shape.r, shape.y + shape.r);
+        break;
+      case "array":
+      case "matrix": {
+        const { w, h } = gridSize(shape);
+        add(shape.x, shape.y - shape.cell * 0.4);
+        // Room for the index rail and any pointers hanging below.
+        add(shape.x + w, shape.y + h + shape.cell * 0.9);
+        break;
+      }
+      case "text":
+        add(shape.x, shape.y);
+        add(shape.x + shape.text.length * shape.size * 0.6, shape.y + shape.size * 1.4);
+        break;
+      case "edge":
+      case "pointer":
+        break;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return EMPTY_VIEW;
+  return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+}
+
+/* The dot grid is painted in screen space rather than board space, so the dots
+   stay the same size however far you zoom in — it reads as paper under the
+   drawing instead of part of it. */
+function drawGrid(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  view: View,
+  dpr: number,
+  color: string,
+): void {
+  const spacing = 24 * view.scale;
+  if (spacing < 8) return;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.18;
+
+  const startX = view.tx % spacing;
+  const startY = view.ty % spacing;
+  const radius = view.scale > 1.5 ? 1.2 : 1;
+
+  for (let x = startX; x < width; x += spacing) {
+    for (let y = startY; y < height; y += spacing) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
 }

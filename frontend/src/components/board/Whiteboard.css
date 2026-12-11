@@ -1,3 +1,14 @@
+/* The whiteboard.
+ *
+ * Three stacked rows: a toolbar, a stage that takes everything left over, and
+ * a playback drawer that only appears once there is something to walk.
+ *
+ * The stage is deliberately full-bleed. An earlier version fitted a fixed
+ * sheet into the middle and letterboxed it, which left dead margins on all
+ * four sides and made the drawing surface feel like a postage stamp. The
+ * canvas now fills the panel and the board is reached by panning and zooming.
+ */
+
 .board {
   display: flex;
   flex-direction: column;
@@ -28,60 +39,97 @@
 .board__sep {
   width: var(--hair);
   align-self: stretch;
-  margin: 3px var(--s-1);
+  margin: 2px var(--s-1);
   background: var(--line);
 }
 
 .board__spacer {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: var(--s-2);
 }
 
-.board__count {
-  padding-right: var(--s-1);
-}
-
-/* Swatches are squares with an accent ring when active — no circles. */
 .board__swatch {
   width: 16px;
   height: 16px;
+  padding: 0;
+  border: var(--hair) solid var(--line-strong);
   border-radius: var(--radius);
-  border: var(--hair) solid rgba(0, 0, 0, 0.35);
-  outline: var(--hair) solid transparent;
-  outline-offset: 2px;
-  transition: outline-color var(--motion);
+  cursor: pointer;
+  transition: transform var(--motion), box-shadow var(--motion);
 }
+
 .board__swatch:hover {
-  outline-color: var(--line-strong);
+  transform: translateY(-1px);
 }
-.board__swatch[data-active] {
-  outline-color: var(--accent);
+
+.board__swatch[data-active="true"] {
+  box-shadow: 0 0 0 2px var(--bg-raised), 0 0 0 3px var(--fg);
 }
 
 .board__width {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: none;
   border: var(--hair) solid transparent;
   border-radius: var(--radius);
-  color: var(--fg-muted);
-  transition:
-    background var(--motion),
-    border-color var(--motion),
-    color var(--motion);
+  cursor: pointer;
 }
-.board__width:hover {
-  background: var(--bg-hover);
-  border-color: var(--line);
-}
-.board__width[data-active] {
-  background: var(--accent-wash);
-  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  color: var(--accent);
-}
+
 .board__width span {
   display: block;
-  border-radius: 2px;
+  width: 13px;
+  background: var(--fg-muted);
+  border-radius: 1px;
+}
+
+.board__width:hover {
+  background: var(--bg-hover);
+}
+
+.board__width[data-active="true"] {
+  border-color: var(--line-strong);
+  background: var(--bg-active);
+}
+
+.board__width[data-active="true"] span {
+  background: var(--accent);
+}
+
+.board__toggle {
+  height: 22px;
+  padding: 0 var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--fg-muted);
+  background: none;
+  border: var(--hair) solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.board__toggle:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+
+.board__toggle[data-active="true"] {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.board__count {
+  min-width: 2ch;
+  padding-right: var(--s-1);
+  font-size: var(--text-2xs);
+  color: var(--fg-faint);
+  text-align: right;
 }
 
 /* ── Stage ───────────────────────────────────────────────────────────────── */
@@ -91,62 +139,270 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  background-color: var(--bg-sunken);
   overflow: hidden;
+  background: var(--bg-sunken);
 }
 
-/* The board itself is a bordered sheet sitting on the dot grid, so its edges
-   are unambiguous — you can see where the drawing surface ends. */
-/* Absolutely positioned and centred: out of flow, so the canvas can never
-   drive the size of the stage that measures it. */
+/* Absolutely positioned and filling the stage: out of flow, so the canvas can
+   never drive the size of the element that measures it. */
 .board__canvas {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  border: var(--hair) solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  touch-action: none;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
+  touch-action: none;
 }
 
 .board__canvas[data-tool="pen"],
 .board__canvas[data-tool="rect"],
 .board__canvas[data-tool="ellipse"],
-.board__canvas[data-tool="arrow"] {
+.board__canvas[data-tool="arrow"],
+.board__canvas[data-tool="node"],
+.board__canvas[data-tool="array"],
+.board__canvas[data-tool="edge"] {
   cursor: crosshair;
 }
+
+.board__canvas[data-tool="select"] {
+  cursor: default;
+}
+
 .board__canvas[data-tool="text"] {
   cursor: text;
 }
+
 .board__canvas[data-tool="eraser"] {
   cursor: cell;
 }
 
+/* ── Overlays ────────────────────────────────────────────────────────────── */
+
+.board__editor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+}
+
+.board__editor input {
+  width: 9ch;
+  padding: var(--s-1) var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-align: center;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  outline: none;
+}
+
+.board__viewctl {
+  position: absolute;
+  right: var(--s-3);
+  bottom: var(--s-3);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--line);
+  border-radius: var(--radius);
+}
+
+.board__zoomlevel {
+  min-width: 4ch;
+  font-size: var(--text-2xs);
+  color: var(--fg-muted);
+  text-align: center;
+}
+
 .board__hint {
   position: absolute;
-  bottom: var(--s-4);
-  left: 50%;
-  transform: translateX(-50%);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  padding: var(--s-6);
+  text-align: center;
   pointer-events: none;
 }
 
-.board__textinput {
-  position: absolute;
-  transform: translate(0, -4px);
+.board__hint p {
+  max-width: 34ch;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--fg-faint);
 }
 
-.board__textinput input {
-  min-width: 180px;
-  padding: 2px var(--s-2);
-  border: var(--hair) dashed var(--accent);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
+.board__hint kbd {
+  padding: 1px 5px;
   font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 500;
+  font-size: var(--text-2xs);
+  color: var(--fg-muted);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
 }
-.board__textinput input:focus {
+
+.board__nudge {
+  position: absolute;
+  left: 50%;
+  bottom: var(--s-3);
+  transform: translateX(-50%);
+  padding: var(--s-1) var(--s-3);
+  font-size: var(--text-2xs);
+  color: var(--fg-muted);
+  white-space: nowrap;
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  pointer-events: none;
+}
+
+.board__nudge strong {
+  font-family: var(--font-mono);
+  color: var(--accent);
+}
+
+/* ── Insert panel ────────────────────────────────────────────────────────── */
+
+/* Anchored over the stage rather than docked as a fourth row: it is a thing
+   you open, use once and dismiss, and a permanent row would cost board height
+   on every problem for a control used at the start of one. */
+.board__build {
+  position: absolute;
+  top: var(--s-3);
+  left: var(--s-3);
+  z-index: 3;
+  width: min(340px, calc(100% - var(--s-6)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.board__buildhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.board__buildhead button {
+  padding: 0 var(--s-1);
+  font-size: var(--text-md);
+  line-height: 1;
+  color: var(--fg-faint);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.board__buildhead button:hover {
+  color: var(--fg);
+}
+
+.board__recipes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.board__buildhint {
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  color: var(--fg-faint);
+}
+
+.board__buildinput {
+  width: 100%;
+  padding: var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius);
   outline: none;
+  resize: vertical;
+}
+
+.board__buildinput:focus {
+  border-color: var(--accent);
+}
+
+.board__builderror {
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  color: var(--fail);
+}
+
+.board__buildfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.board__buildkey {
+  font-size: var(--text-2xs);
+  color: var(--fg-faint);
+}
+
+.board__buildgo {
+  height: 24px;
+  padding: 0 var(--s-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.board__buildgo:hover {
+  background: var(--accent-dim);
+}
+
+/* ── Insert button ───────────────────────────────────────────────────────── */
+
+.board__insert {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  height: 22px;
+  padding: 0 var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--accent);
+  background: none;
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.board__insert svg {
+  width: 10px;
+  height: 10px;
+}
+
+.board__insert:hover,
+.board__insert[data-active="true"] {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.board__hint strong {
+  color: var(--accent);
 }
