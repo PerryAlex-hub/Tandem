@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import problems, rooms, ws
+from app.api.routes import contests, problems, rooms, ws
 from app.core.config import settings
 from app.core.redis_client import redis_client
 from app.core.snapshot_flush import flush_loop, flush_once
@@ -92,6 +92,7 @@ app.add_middleware(
 app.include_router(rooms.router)
 app.include_router(ws.router)
 app.include_router(problems.router)
+app.include_router(contests.router)
 
 
 @app.get("/", tags=["meta"])

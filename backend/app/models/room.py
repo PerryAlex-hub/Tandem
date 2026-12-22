@@ -28,4 +28,13 @@ class Room(Base):
     # selected.
     current_language: Mapped[str] = mapped_column(String(20), nullable=False, server_default="python")
 
+    # The room's problem, which is one of two kinds. A LeetCode problem is a
+    # method to fill in; a contest problem is a whole program reading stdin.
+    # They are mutually exclusive -- setting either clears the other -- rather
+    # than one nullable "kind" column plus a loose reference, so the database
+    # can keep its foreign keys and neither id can point at nothing.
+    current_contest_slug: Mapped[str | None] = mapped_column(
+        ForeignKey("contest_problems.slug"), nullable=True
+    )
+
     participants: Mapped[list["Participant"]] = relationship(back_populates="room", cascade="all, delete-orphan")

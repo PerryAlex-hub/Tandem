@@ -19,6 +19,7 @@ from app.models.problem_catalog import ProblemCatalog
 from app.models.problem import Problem
 from app.models.document_snapshot import DocumentSnapshot
 from app.models.problem_test import ProblemTest
+from app.models.contest_problem import ContestProblem, ContestTest
 
 
 # this is the Alembic Config object, which provides

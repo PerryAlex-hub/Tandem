@@ -472,6 +472,76 @@ async def main():
         check("whiteboard survived full disconnect", "shape-1" in dict(bb["objects"]), list(dict(bb["objects"]))[:3])
         await wsa2.close(); A2.close()
 
+        print("\n== contest problems ==")
+        total = (await c.get(f"{API}/contests/count")).json()["total"]
+        check("contest catalogue is populated", total > 0, total)
+
+        listing = (await c.get(f"{API}/contests/search?limit=3")).json()
+        check("contest search returns rows", len(listing) > 0 and "slug" in listing[0],
+              listing[:1])
+
+        if listing:
+            cslug = listing[0]["slug"]
+            detail = (await c.get(f"{API}/contests/{cslug}?language=python")).json()
+            check("contest problem carries a statement and cases",
+                  bool(detail["statement"]) and detail["case_count"] >= 5,
+                  detail.get("case_count"))
+            check("contest problem is gradable", detail["grading"]["supported"] is True)
+            check("contest problem ships a python stub", "sys" in detail["starter_code"],
+                  detail["starter_code"][:30])
+
+            # A fresh room, so this cannot disturb the LeetCode checks above.
+            croom = (await c.post(f"{API}/rooms/")).json()["code"]
+            ctok = (await c.post(f"{API}/rooms/{croom}/join",
+                                 json={"display_name": "Cara"})).json()["token"]
+            wsc, C = await open_sock(croom, ctok, "Cara")
+
+            r = await c.post(f"{API}/rooms/{croom}/contest-problem", json={"slug": cslug})
+            check("set contest problem 200", r.status_code == 200, r.status_code)
+            check("set_contest_problem broadcast", await C.wait("set_contest_problem") is not None)
+
+            room_now = (await c.get(f"{API}/rooms/{croom}")).json()
+            check("room reports the contest slug", room_now["current_contest_slug"] == cslug)
+            check("room carries the contest problem", bool(room_now.get("current_contest")))
+            check("the two problem kinds are exclusive", room_now["current_problem_id"] is None)
+
+            seeded = await C.editor_text()
+            check("editor seeded with the stdin stub", "sys" in seeded, seeded[:40])
+
+            # Echo the first line back: wrong for the problem, but it proves
+            # the program was run on the case's input rather than nothing.
+            echo = "import sys\nprint(sys.stdin.readline().strip())\n"
+            r = (await c.post(f"{API}/rooms/{croom}/run-tests", json={"code": echo})).json()
+            check("contest Run grades a sample", r["status"] == "graded", r.get("status"))
+            check("contest Run checks fewer cases than exist",
+                  0 < r["cases_run"] < r["cases_available"],
+                  f"{r.get('cases_run')} of {r.get('cases_available')}")
+            check("contest Run is labelled run", r["kind"] == "run", r.get("kind"))
+            check("contest case input is the stdin text", isinstance(r["results"][0]["input"], str),
+                  type(r["results"][0]["input"]).__name__)
+
+            sampled = r["cases_run"]
+            r = (await c.post(f"{API}/rooms/{croom}/submit", json={"code": echo})).json()
+            check("contest Submit checks more than Run",
+                  r["cases_run"] > sampled, f"{r.get('cases_run')} > {sampled}")
+            check("contest Submit is labelled submit", r["kind"] == "submit", r.get("kind"))
+
+            # Switching language must swap the stub, or Run would compile the
+            # previous language's program as the new one.
+            await c.post(f"{API}/rooms/{croom}/language", json={"language": "go"})
+            after = await C.editor_text()
+            check("language switch swaps the contest stub",
+                  "package main" in after, after[:40])
+
+            # Picking a LeetCode problem has to clear the contest one.
+            await c.post(f"{API}/rooms/{croom}/problem", json={"frontend_id": 1})
+            back = (await c.get(f"{API}/rooms/{croom}")).json()
+            check("picking a LeetCode problem clears the contest one",
+                  back["current_contest_slug"] is None and back["current_problem_id"] == 1,
+                  (back.get("current_contest_slug"), back.get("current_problem_id")))
+
+            await wsc.close(); C.close()
+
         print("\n== meta ==")
         h = (await c.get(f"{API}/health")).json()
         check("health ok", h["status"]=="ok", h["checks"])

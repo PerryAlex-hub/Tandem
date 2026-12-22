@@ -30,7 +30,11 @@ class RunResult(BaseModel):
 
 
 class TestCaseResult(BaseModel):
-    input: list
+    # Not `list`: the two kinds of problem mean different things by "input".
+    # A LeetCode case's input is the argument list a method was called with;
+    # a contest case's is the text that went in on stdin. Both are shown to
+    # the person the same way, as the thing their code was given.
+    input: Any
     expected: Any | None
     actual: Any | None
     passed: bool

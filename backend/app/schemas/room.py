@@ -4,6 +4,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 from app.schemas.participant import ParticipantOut, PresenceEntry
+from app.schemas.contest import ContestProblemOut
 from app.schemas.problem import ProblemOut
 
 
@@ -26,6 +27,7 @@ class RoomOut(BaseModel):
     code: str
     created_at: datetime
     current_problem_id: int | None
+    current_contest_slug: str | None = None
     current_language: str = "python"
 
     model_config = ConfigDict(from_attributes=True)
@@ -44,6 +46,12 @@ class RoomDetail(BaseModel):
     current_problem_id: int | None
     current_language: str = "python"
     current_problem: ProblemOut | None = None
+
+    # A room is on one problem, of one of two kinds. Exactly one of these two
+    # is set; both are null in a room where nobody has picked anything yet.
+    current_contest_slug: str | None = None
+    current_contest: ContestProblemOut | None = None
+
     participants: list[ParticipantOut] = []
     online: list[PresenceEntry] = []
 

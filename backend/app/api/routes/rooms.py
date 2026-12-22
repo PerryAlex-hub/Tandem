@@ -29,9 +29,18 @@ from app.services.room_service import (
     create_room,
     get_room_by_code,
     set_current_language,
+    set_current_contest,
     set_current_problem,
 )
 from app.services.problem_test_service import load_cases
+from app.schemas.contest import ContestProblemOut, SetContestProblemRequest
+from app.services.contest_problem_service import (
+    contest_problem_out,
+    get_contest_problem,
+    load_contest_cases,
+)
+from app.services.contest_service import run_contest_submission
+from app.execution.stubs import stub_for
 from app.services.submission_service import RUN_SAMPLE_SIZE, run_submission
 
 logger = logging.getLogger(__name__)
@@ -63,6 +72,12 @@ async def get_room_endpoint(code: str, db: AsyncSession = Depends(get_db)):
         # problem statement that can never have changed.
         current_problem = await get_problem_out(db, room.current_problem_id)
 
+    current_contest = None
+    if room.current_contest_slug is not None:
+        contest = await get_contest_problem(db, room.current_contest_slug)
+        if contest is not None:
+            current_contest = await contest_problem_out(db, contest, room.current_language)
+
     participants = await list_participants(db, room.id)
 
     return RoomDetail(
@@ -72,6 +87,8 @@ async def get_room_endpoint(code: str, db: AsyncSession = Depends(get_db)):
         current_problem_id=room.current_problem_id,
         current_language=room.current_language,
         current_problem=current_problem,
+        current_contest_slug=room.current_contest_slug,
+        current_contest=current_contest,
         participants=[ParticipantOut.model_validate(p) for p in participants],
         online=[PresenceEntry(**entry) for entry in await presence.roster(room.code)],
     )
@@ -139,6 +156,39 @@ async def set_room_problem_endpoint(
     return problem_out
 
 
+@router.post("/{code}/contest-problem", response_model=ContestProblemOut)
+async def set_room_contest_problem_endpoint(
+    code: str,
+    payload: SetContestProblemRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Point the room at a contest problem.
+
+    The mirror of /problem, and deliberately a separate endpoint: the two take
+    different identifiers and seed the editor from different places, and one
+    endpoint branching on which field was filled in would be worse at both.
+    """
+    room = await _require_room(db, code)
+
+    problem = await get_contest_problem(db, payload.slug)
+    if problem is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found")
+
+    out = await contest_problem_out(db, problem, room.current_language)
+    await set_current_contest(db, room, problem.slug)
+
+    await manager.broadcast(
+        room.code,
+        {"type": "set_contest_problem", "payload": out.model_dump(mode="json")},
+    )
+
+    # There is no per-problem starter code here, only a per-language stub, so
+    # the editor gets the same skeleton whichever problem was picked.
+    await _seed_text(room.code, out.starter_code, db, replace=True)
+
+    return out
+
+
 @router.post("/{code}/language", response_model=RoomLanguage)
 async def set_room_language_endpoint(
     code: str,
@@ -182,6 +232,11 @@ async def set_room_language_endpoint(
             room.code, problem_out.code_snippets, db,
             language=language, replace=True,
         )
+    elif room.current_contest_slug is not None:
+        # A contest problem has no per-problem starter code, so switching
+        # language swaps the stub. Without this the editor would keep the old
+        # language's skeleton and Run would compile it as the new one.
+        await _seed_text(room.code, stub_for(language), db, replace=True)
 
     return RoomLanguage(language=language)
 
@@ -254,6 +309,18 @@ async def _seed_starter_code(
     """
     code = _starter_snippet(code_snippets, language)
     if code is None:
+        return
+    await _seed_text(room_code, code, db, replace=replace)
+
+
+async def _seed_text(room_code: str, code: str, db: AsyncSession, replace: bool = False) -> None:
+    """Write starter text into the shared editor. See _seed_starter_code.
+
+    Split out because a contest problem has no starter snippets to look up --
+    it gets a plain per-language stub -- but needs exactly the same careful
+    handling of the document underneath.
+    """
+    if not code:
         return
 
     try:
@@ -335,6 +402,23 @@ async def _grade(db: AsyncSession, room, submitted: str, *, limit: int | None) -
     Shared by Run-tests and Submit so the two can never disagree about which
     cases exist or what order they are in; `limit` is the only difference.
     """
+    if room.current_contest_slug is not None:
+        contest = await get_contest_problem(db, room.current_contest_slug)
+        if contest is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The room's problem could not be loaded",
+            )
+        # Graded by running the program and reading what it printed, so unlike
+        # the LeetCode path this works in whatever language the room is in.
+        return await run_contest_submission(
+            contest,
+            submitted,
+            language=room.current_language,
+            cases=await load_contest_cases(db, contest.slug),
+            limit=limit,
+        )
+
     if room.current_problem_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

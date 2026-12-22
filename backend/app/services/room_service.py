@@ -40,7 +40,21 @@ async def get_room_by_code(db: AsyncSession, code: str) -> Room | None:
 
 
 async def set_current_problem(db: AsyncSession, room: Room, frontend_id: int) -> None:
+    """Point the room at a LeetCode problem.
+
+    Clearing the other kind is not tidying-up, it is the invariant: a room is
+    on one problem. Leaving a stale contest slug behind would make the grader's
+    choice of path depend on which column it happened to look at first.
+    """
     room.current_problem_id = frontend_id
+    room.current_contest_slug = None
+    await db.commit()
+
+
+async def set_current_contest(db: AsyncSession, room: Room, slug: str) -> None:
+    """Point the room at a contest problem, clearing the LeetCode one."""
+    room.current_contest_slug = slug
+    room.current_problem_id = None
     await db.commit()
 
 
