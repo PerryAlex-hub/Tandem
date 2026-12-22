@@ -1,4 +1,12 @@
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Query parameters libpq understands and asyncpg does not. asyncpg raises on an
+# unexpected keyword, so these have to go rather than be passed through; SSL is
+# configured in app/db/session.py instead, where it belongs.
+_LIBPQ_ONLY_PARAMS = {"sslmode", "channel_binding", "sslrootcert", "sslcert", "sslkey"}
 
 
 class Settings(BaseSettings):
@@ -52,6 +60,43 @@ class Settings(BaseSettings):
     execution_timeout_ms: int = 8000
 
     model_config = SettingsConfigDict(env_file=".env")
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalise_database_url(cls, raw: str) -> str:
+        """Coerce any Postgres URL into the asyncpg form this app needs.
+
+        Every provider's copy button hands out `postgresql://...`, usually with
+        `?sslmode=require` attached. Both are wrong here, and neither fails in a
+        way that points at the cause: SQLAlchemy reads `postgresql://` as a
+        request for psycopg2 and dies with `No module named 'psycopg2'`, which
+        reads like a missing dependency rather than a malformed setting, and
+        asyncpg rejects sslmode as an unexpected keyword.
+
+        Both are mechanical to fix and there is only one correct answer, so they
+        are fixed here instead of being a deployment instruction that has to be
+        remembered. Pasting the string a provider gives you now just works.
+        """
+        url = (raw or "").strip()
+        if not url:
+            raise ValueError("DATABASE_URL is empty")
+
+        parts = urlsplit(url)
+
+        # postgres:// is the older spelling and still what some providers emit.
+        if parts.scheme in ("postgres", "postgresql"):
+            parts = parts._replace(scheme="postgresql+asyncpg")
+        elif parts.scheme in ("postgres+asyncpg", "postgresql+asyncpg"):
+            parts = parts._replace(scheme="postgresql+asyncpg")
+        else:
+            raise ValueError(
+                f"DATABASE_URL must be a Postgres URL, got scheme {parts.scheme!r}"
+            )
+
+        kept = [(k, v) for k, v in parse_qsl(parts.query) if k not in _LIBPQ_ONLY_PARAMS]
+        parts = parts._replace(query=urlencode(kept))
+
+        return urlunsplit(parts)
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -47,7 +47,10 @@ services:
       - key: PYTHON_VERSION
         value: "3.12.7"
 
-      # Set in the dashboard, not here. Neon's URL contains a password.
+      # Set in the dashboard, not here: Neon's URL contains a password.
+      # Paste it exactly as Neon gives it. A postgresql:// URL is rewritten to
+      # the asyncpg driver and ?sslmode=require is stripped, both of which
+      # asyncpg needs, so there is nothing to edit by hand.
       - key: DATABASE_URL
         sync: false
 
