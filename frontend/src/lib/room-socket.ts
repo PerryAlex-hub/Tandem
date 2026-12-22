@@ -49,6 +49,7 @@ export interface RoomSocketEvents {
   cursors: Map<string, RemoteCursor>;
   chat: ChatMessage[];
   problem: Problem;
+  language: string;
   run: RunResult;
   submission: SubmissionResult;
   notice: { kind: "info" | "error"; text: string };
@@ -319,6 +320,10 @@ export class RoomSocket {
 
       case "set_problem":
         this.emit("problem", frame.payload);
+        break;
+
+      case "set_language":
+        this.emit("language", frame.payload.language);
         break;
 
       case "run_result":

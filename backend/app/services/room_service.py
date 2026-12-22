@@ -42,3 +42,8 @@ async def get_room_by_code(db: AsyncSession, code: str) -> Room | None:
 async def set_current_problem(db: AsyncSession, room: Room, frontend_id: int) -> None:
     room.current_problem_id = frontend_id
     await db.commit()
+
+
+async def set_current_language(db: AsyncSession, room: Room, language: str) -> None:
+    room.current_language = language
+    await db.commit()

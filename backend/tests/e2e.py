@@ -62,6 +62,22 @@ class Sock:
     def types(self):
         return [f["type"] for f in self.frames]
 
+    async def editor_text(self, settle=1.2):
+        """The shared editor's contents, rebuilt from every update seen.
+
+        A CRDT document is the sum of its updates, not the last one, so this
+        replays all of them into a fresh Doc. `settle` gives a broadcast that
+        was triggered by the request just made time to arrive first.
+        """
+        await asyncio.sleep(settle)
+        doc = Doc(); doc.get("content", type=Text)
+        for f in self.frames:
+            if f.get("type") in ("editor_sync", "editor_update"):
+                update = (f.get("payload") or {}).get("update")
+                if update:
+                    doc.apply_update(base64.b64decode(update))
+        return str(doc["content"])
+
     def close(self):
         self._task.cancel()
 
@@ -256,6 +272,23 @@ async def main():
         check("room detail carries grading", rd["current_problem"]["grading"]["supported"] is True)
         check("set unknown problem 404s", (await c.post(f"{API}/rooms/{code}/problem", json={"frontend_id": 999999})).status_code == 404)
 
+        print("\n== language ==")
+        # Language is room state, and switching it replaces the shared editor
+        # with that language's starter code. Both halves matter: a switch that
+        # leaves Python in the editor has not switched anything.
+        r = await c.post(f"{API}/rooms/{code}/language", json={"language": "java"})
+        check("switch language 200", r.status_code == 200 and r.json()["language"] == "java", r.text[:60])
+        check("room reports the new language",
+              (await c.get(f"{API}/rooms/{code}")).json()["current_language"] == "java")
+        check("set_language broadcast", await A.wait("set_language") is not None)
+        after = await A.editor_text()
+        check("editor holds java starter code", "class Solution {" in after and "public" in after, after[:50])
+        r = await c.post(f"{API}/rooms/{code}/language", json={"language": "brainfuck"})
+        check("unsupported language 400", r.status_code == 400, r.status_code)
+        await c.post(f"{API}/rooms/{code}/language", json={"language": "python"})
+        back = await A.editor_text()
+        check("switching back restores python", "def " in back and "class Solution:" in back, back[:50])
+
         print("\n== run ==")
         r = await c.post(f"{API}/rooms/{code}/run", json={"code":"print(sum([1,2,3]))","language":"python"})
         check("run python", r.status_code==200 and r.json()["stdout"].strip()=="6", r.json().get("stdout","").strip())
@@ -367,11 +400,18 @@ async def main():
             check("fetch problem 146", False, lru.status_code)
 
         print("\n== persistence across reconnect ==")
+        # Compared against what was actually on screen, not against a fixed
+        # string: picking a problem now replaces the editor, so whichever
+        # problem the suite last selected decides the contents. The property
+        # worth asserting is that a reconnect returns the same document, not
+        # that it contains any particular class name.
+        before = await A.editor_text(settle=0.3)
         await wsa.close(); A.close(); await asyncio.sleep(1.5)
         wsa2, A2 = await open_sock(code, tok_a, "Ada-again")
         dd = Doc(); dd.get("content", type=Text)
         dd.apply_update(base64.b64decode(A2.frames[1]["payload"]["update"]))
-        check("editor text survived full disconnect", "class Solution" in str(dd["content"]), repr(str(dd["content"]))[:45])
+        check("editor text survived full disconnect", str(dd["content"]) == before,
+              repr(str(dd["content"]))[:45])
         bb = Doc(); bb.get("objects", type=Map)
         bb.apply_update(base64.b64decode(A2.frames[2]["payload"]["update"]))
         check("whiteboard survived full disconnect", "shape-1" in dict(bb["objects"]), list(dict(bb["objects"]))[:3])

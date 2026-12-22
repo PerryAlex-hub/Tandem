@@ -88,7 +88,7 @@ export function SubmissionOutput({
     return (
       <EmptyState
         title="Nothing submitted yet"
-        body="Submit runs your solution against the examples from the problem statement and compares each one."
+        body="Run checks your solution against the first few test cases. Submit runs the whole set."
       />
     );
   }
@@ -109,6 +109,9 @@ export function SubmissionOutput({
 
   const passed = result.results.filter((r) => r.passed).length;
   const total = result.results.length;
+  // Run stops after a handful; Submit does not. Whether this result is a
+  // sample decides how confidently it may be worded.
+  const sampled = result.kind === "run" && result.cases_available > result.cases_run;
 
   return (
     <div className="console">
@@ -117,11 +120,21 @@ export function SubmissionOutput({
           {result.status === "failed"
             ? "Did not run"
             : result.passed
-              ? "All tests passed"
+              ? sampled
+                ? `First ${total} passed`
+                : "All tests passed"
               : `${total - passed} of ${total} failed`}
         </span>
         {total > 0 && (
           <span className="console__meta">
+            {/* A passing sample is not a verdict, and saying "3/3" implies it
+                is. Naming the whole set is the difference between "you are
+                probably fine" and "you are done". */}
+            {sampled && (
+              <span className="console__sample">
+                {result.cases_run} of {result.cases_available.toLocaleString()} cases
+              </span>
+            )}
             <span className="console__score tnum">
               {passed}/{total}
             </span>

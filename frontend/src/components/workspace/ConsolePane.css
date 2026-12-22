@@ -241,3 +241,12 @@
     opacity: 1;
   }
 }
+
+/* "3 of 80 cases" beside the score, when Run has only checked a sample.
+   Deliberately quiet: it qualifies the verdict rather than competing with it. */
+.console__sample {
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}

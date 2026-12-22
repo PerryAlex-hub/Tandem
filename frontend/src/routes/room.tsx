@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../lib/api";
 import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from "../lib/session";
 import { useRoomSocket } from "../hooks/useRoomSocket";
+import { starterFor } from "../lib/languages";
 import type { Problem } from "../lib/types";
 import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
 import { Split } from "../components/ui/Split";
@@ -28,6 +29,11 @@ import { RunOutput, SubmissionOutput } from "../components/workspace/ConsolePane
 import { Whiteboard } from "../components/board/Whiteboard";
 import { ChatPane } from "../components/presence/ChatPane";
 import "./room.css";
+
+/* Mirrors RUN_SAMPLE_SIZE in backend/app/services/submission_service.py.
+   Only used for wording a tooltip; the server decides the real number and
+   reports it back as cases_run. */
+const RUN_SAMPLE = 3;
 
 type ConsoleTab = "run" | "tests";
 type SideTab = "board" | "chat";
@@ -215,9 +221,10 @@ function RoomWorkspace({
     setLastSubmission,
     notices,
     fatal,
+    language,
+    setLanguage,
   } = useRoomSocket(roomCode, token);
 
-  const [language, setLanguage] = useState("python");
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("tests");
   const [sideTab, setSideTab] = useState<SideTab>("board");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -272,6 +279,13 @@ function RoomWorkspace({
     }
   }, [roomQuery.data, problem, setProblem]);
 
+  /* Same reasoning as the problem above: someone may have switched the room
+     to Java before we connected, and the socket only carries changes from
+     here on, so the current value comes from the REST snapshot. */
+  useEffect(() => {
+    if (roomQuery.data?.current_language) setLanguage(roomQuery.data.current_language);
+  }, [roomQuery.data, setLanguage]);
+
   // A fatal close code means the seat is no longer usable: drop it and send
   // the user back through the gate rather than retrying forever.
   useEffect(() => {
@@ -293,6 +307,40 @@ function RoomWorkspace({
     mutationFn: () => api.run(roomCode, { code: socket!.editorText.toString(), language, stdin }),
     onMutate: () => setConsoleTab("run"),
     onSuccess: (result) => setLastRun(result),
+  });
+
+  /* Switching language rewrites the shared editor, so it is a room-wide,
+     destructive action and the server performs it. Confirmed first when there
+     is work to lose -- the other person's work as much as your own. */
+  const changeLanguage = useMutation({
+    mutationFn: (next: string) => api.setLanguage(roomCode, next),
+    // The authoritative value arrives over the socket as `set_language`, so
+    // nothing is set here; this only reports a failure.
+    onError: () => undefined,
+  });
+
+  const onLanguage = useCallback(
+    (next: string) => {
+      if (next === language) return;
+      const current = socket?.editorText.toString() ?? "";
+      const starter = problem ? starterFor(problem, language) : "";
+      const hasWork = current.trim().length > 0 && current.trim() !== starter.trim();
+      if (hasWork && !window.confirm(
+        `Switch the room to ${next}? This replaces the editor with ${next} starter code, ` +
+        `for everyone, and the code currently in it will be lost.`,
+      )) {
+        return;
+      }
+      changeLanguage.mutate(next);
+    },
+    [language, problem, socket, changeLanguage],
+  );
+
+  /* Run: the same cases Submit uses, stopped after the first few. */
+  const runTests = useMutation({
+    mutationFn: () => api.runTests(roomCode, socket!.editorText.toString()),
+    onMutate: () => setConsoleTab("tests"),
+    onSuccess: (result) => setLastSubmission(result),
   });
 
   const submit = useMutation({
@@ -331,6 +379,16 @@ function RoomWorkspace({
     [setProblem, setLastSubmission, setLastRun],
   );
 
+  /* Grading generates a Python harness, so it can only check Python. In any
+     other language Submit would run the user's Java through a Python driver
+     and report a syntax error, which blames the code rather than the feature.
+     Better to disable it and say which language it needs. */
+  const gradingLanguage = language === "python";
+  const gradable = (problem?.grading?.supported ?? true) && gradingLanguage;
+  const notGradableReason = !gradingLanguage
+    ? `Submit grades Python only. The room is in ${language} — use Run to execute it.`
+    : (problem?.grading?.reason ?? null);
+
   /* Keyboard shortcuts: the ones a coding tool is expected to have. */
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -338,6 +396,7 @@ function RoomWorkspace({
       if (mod && event.key === "Enter") {
         event.preventDefault();
         if (event.shiftKey) submit.mutate();
+        else if (gradable && problem) runTests.mutate();
         else run.mutate();
       } else if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -354,9 +413,8 @@ function RoomWorkspace({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [run, submit, togglePane]);
+  }, [run, runTests, submit, togglePane, gradable, problem]);
 
-  const gradable = problem?.grading?.supported ?? true;
   const offline = state !== "live";
   const availableLanguages = useMemo(() => {
     const names = languages.data?.languages ?? [];
@@ -474,12 +532,21 @@ function RoomWorkspace({
                             >
                               <span className="room__stdintoggle">in</span>
                             </IconButton>
+                            {/* Run checks the first few real test cases when
+                                there are any to check, and falls back to plain
+                                execution otherwise -- in another language, or
+                                on a problem nothing can grade, running your own
+                                input is the only thing that makes sense. */}
                             <Button
                               size="sm"
-                              onClick={() => run.mutate()}
-                              loading={run.isPending}
-                              disabled={offline || run.isPending}
-                              title="Run (Ctrl/Cmd + Enter)"
+                              onClick={() => (gradable && problem ? runTests.mutate() : run.mutate())}
+                              loading={run.isPending || runTests.isPending}
+                              disabled={offline || run.isPending || runTests.isPending}
+                              title={
+                                gradable && problem
+                                  ? `Run the first ${RUN_SAMPLE} test cases (Ctrl/Cmd + Enter)`
+                                  : "Run your code with your own input (Ctrl/Cmd + Enter)"
+                              }
                             >
                               <PlayIcon />
                               Run
@@ -494,7 +561,7 @@ function RoomWorkspace({
                                 !problem
                                   ? "Pick a problem first"
                                   : !gradable
-                                    ? (problem.grading?.reason ?? "Not auto-gradable")
+                                    ? (notGradableReason ?? "Not auto-gradable")
                                     : "Submit (Ctrl/Cmd + Shift + Enter)"
                               }
                             >
@@ -550,7 +617,11 @@ function RoomWorkspace({
                             <SubmissionOutput
                               result={lastSubmission}
                               pending={submit.isPending}
-                              grading={problem?.grading}
+                              grading={
+                                gradable
+                                  ? problem?.grading
+                                  : { supported: false, reason: notGradableReason ?? "Not auto-gradable" }
+                              }
                               onRunInstead={() => {
                                 setConsoleTab("run");
                                 setShowStdin(true);
@@ -597,7 +668,7 @@ function RoomWorkspace({
         latency={latency}
         language={language}
         languages={availableLanguages}
-        onLanguage={setLanguage}
+        onLanguage={onLanguage}
         cursor={caret}
         participants={presence.length}
         grading={problem?.grading}

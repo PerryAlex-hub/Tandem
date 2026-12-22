@@ -65,6 +65,8 @@ export interface RoomSummary {
   code: string;
   created_at: string;
   current_problem_id: number | null;
+  /** The language the whole room is working in. */
+  current_language: string;
 }
 
 export interface RoomDetail extends RoomSummary {
@@ -99,6 +101,12 @@ export interface SubmissionResult {
   stdout: string | null;
   stderr: string | null;
   detail: string | null;
+
+  /** Which button produced this: Run checks a sample, Submit runs the lot. */
+  kind: "run" | "submit";
+  /** How many cases ran, and how many exist, so "3 of 80" can be shown. */
+  cases_run: number;
+  cases_available: number;
 }
 
 export interface HealthReport {
@@ -132,6 +140,7 @@ export type ServerFrame =
   | { type: "set_problem"; payload: Problem }
   | { type: "run_result"; payload: RunResult }
   | { type: "submission_result"; payload: SubmissionResult }
+  | { type: "set_language"; payload: { language: string } }
   | { type: "pong"; payload: Record<string, never> }
   | { type: "error"; payload: { detail: string } };
 

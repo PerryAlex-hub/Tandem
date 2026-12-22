@@ -24,6 +24,13 @@ export function useRoomSocket(roomCode: string, token: string | null) {
   const [cursors, setCursors] = useState<Map<string, RemoteCursor>>(new Map());
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [problem, setProblem] = useState<Problem | null>(null);
+
+  /* The room's language, not this tab's. There is one shared document, so if
+     two people could hold different languages one of them would be reading
+     the other's Java through a Python lexer, and Run would execute whichever
+     language the person who pressed it happened to have chosen. The server
+     owns it and broadcasts changes; this is the local mirror. */
+  const [language, setLanguage] = useState<string>("python");
   const [lastRun, setLastRun] = useState<RunResult | null>(null);
   const [lastSubmission, setLastSubmission] = useState<SubmissionResult | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -52,6 +59,7 @@ export function useRoomSocket(roomCode: string, token: string | null) {
       instance.on("cursors", setCursors),
       instance.on("chat", setChat),
       instance.on("problem", setProblem),
+      instance.on("language", setLanguage),
       instance.on("run", (result) => setLastRun(result)),
       instance.on("submission", (result) => setLastSubmission(result)),
       instance.on("notice", ({ kind, text }) => pushNotice(kind, text)),
@@ -84,6 +92,8 @@ export function useRoomSocket(roomCode: string, token: string | null) {
   }, []);
 
   return {
+    language,
+    setLanguage,
     socket,
     state,
     latency,

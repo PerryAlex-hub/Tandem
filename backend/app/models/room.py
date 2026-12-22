@@ -20,4 +20,12 @@ class Room(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     current_problem_id: Mapped[int | None] = mapped_column(ForeignKey("problems.frontend_id"), nullable=True)
 
+    # The language the room is working in. Room state rather than each
+    # client's own setting: the editor holds one shared document, so two
+    # people cannot meaningfully be in different languages at once -- one of
+    # them would be looking at the other's Java through a Python lexer, and
+    # Run would execute whichever language the person who pressed it had
+    # selected.
+    current_language: Mapped[str] = mapped_column(String(20), nullable=False, server_default="python")
+
     participants: Mapped[list["Participant"]] = relationship(back_populates="room", cascade="all, delete-orphan")

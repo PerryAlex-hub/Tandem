@@ -13,13 +13,24 @@ from app.db.session import get_db
 from app.models.room import Room
 from app.schemas.participant import JoinResponse, ParticipantJoin, ParticipantOut, PresenceEntry
 from app.schemas.problem import ProblemOut
-from app.schemas.room import RoomDetail, RoomOut, SetProblemRequest
+from app.schemas.room import RoomDetail, RoomLanguage, RoomOut, SetLanguageRequest, SetProblemRequest
 from app.schemas.submission import RunRequest, RunResult, SubmissionResult, SubmitRequest
 from app.services.participant_service import create_participant, list_participants
-from app.services.runners import ExecutionError, UnsupportedLanguage, execute_code
+from app.services.runners import (
+    SUPPORTED_LANGUAGES,
+    ExecutionError,
+    UnsupportedLanguage,
+    execute_code,
+    normalise_language,
+)
 from app.services.problem_service import get_problem, get_problem_out, problem_to_schema
 from app.core.document_manager import ROOT_NAME as DOCUMENT_ROOT, document_manager
-from app.services.room_service import create_room, get_room_by_code, set_current_problem
+from app.services.room_service import (
+    create_room,
+    get_room_by_code,
+    set_current_language,
+    set_current_problem,
+)
 from app.services.problem_test_service import load_cases
 from app.services.submission_service import RUN_SAMPLE_SIZE, run_submission
 
@@ -59,6 +70,7 @@ async def get_room_endpoint(code: str, db: AsyncSession = Depends(get_db)):
         code=room.code,
         created_at=room.created_at,
         current_problem_id=room.current_problem_id,
+        current_language=room.current_language,
         current_problem=current_problem,
         participants=[ParticipantOut.model_validate(p) for p in participants],
         online=[PresenceEntry(**entry) for entry in await presence.roster(room.code)],
@@ -117,16 +129,94 @@ async def set_room_problem_endpoint(
         {"type": "set_problem", "payload": problem_out.model_dump(mode="json")},
     )
 
-    await _seed_starter_code(room.code, problem_out.code_snippets, db)
+    # replace=True: picking a problem is an explicit "we are done with that
+    # one", so the previous problem's code should not survive the switch.
+    await _seed_starter_code(
+        room.code, problem_out.code_snippets, db,
+        language=room.current_language, replace=True,
+    )
 
     return problem_out
 
 
-def _python_snippet(code_snippets) -> str | None:
-    """The Python starter code for a problem, if it ships one."""
+@router.post("/{code}/language", response_model=RoomLanguage)
+async def set_room_language_endpoint(
+    code: str,
+    payload: SetLanguageRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch the room to another language, and reset the editor to match.
+
+    Changing language without changing the code would be a lie: the editor
+    would still hold Python, Run would hand that Python to a Java runtime, and
+    the error would look like the runner was broken rather than like nothing
+    had actually switched. So the starter code is replaced in the same step.
+
+    This is room state, not a per-person preference. There is one shared
+    document; two people cannot be editing it in different languages.
+    """
+    room = await _require_room(db, code)
+
+    language = normalise_language(payload.language)
+    if language not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Tandem does not support {payload.language!r}",
+        )
+
+    await set_current_language(db, room, language)
+
+    problem_out = (
+        await get_problem_out(db, room.current_problem_id)
+        if room.current_problem_id is not None
+        else None
+    )
+
+    await manager.broadcast(
+        room.code,
+        {"type": "set_language", "payload": {"language": language}},
+    )
+
+    if problem_out is not None:
+        await _seed_starter_code(
+            room.code, problem_out.code_snippets, db,
+            language=language, replace=True,
+        )
+
+    return RoomLanguage(language=language)
+
+
+# Tandem's language names, mapped to the slugs LeetCode files its starter
+# code under. Mostly the same word; the handful that differ are the reason
+# this exists rather than passing the name straight through.
+LANGUAGE_SLUGS: dict[str, tuple[str, ...]] = {
+    "python": ("python3", "python"),
+    "javascript": ("javascript",),
+    "typescript": ("typescript",),
+    "java": ("java",),
+    "c": ("c",),
+    "c++": ("cpp",),
+    "csharp": ("csharp",),
+    "go": ("golang", "go"),
+    "rust": ("rust",),
+    "ruby": ("ruby",),
+    "kotlin": ("kotlin",),
+    "php": ("php",),
+    "swift": ("swift",),
+}
+
+
+def _starter_snippet(code_snippets, language: str) -> str | None:
+    """A problem's starter code in one language, if it ships one.
+
+    Returns None rather than falling back to another language: handing someone
+    Python when they asked for Java would look like the switch had silently
+    failed, which is worse than leaving the editor alone and saying so.
+    """
     if not isinstance(code_snippets, list):
         return None
-    for wanted in ("python3", "python"):
+
+    for wanted in LANGUAGE_SLUGS.get(language, (language,)):
         for snippet in code_snippets:
             if isinstance(snippet, dict) and snippet.get("langSlug") == wanted:
                 code = snippet.get("code")
@@ -135,8 +225,14 @@ def _python_snippet(code_snippets) -> str | None:
     return None
 
 
-async def _seed_starter_code(room_code: str, code_snippets, db: AsyncSession) -> None:
-    """Put the problem's starter code into the shared editor, once.
+async def _seed_starter_code(
+    room_code: str,
+    code_snippets,
+    db: AsyncSession,
+    language: str = "python",
+    replace: bool = False,
+) -> None:
+    """Put a problem's starter code into the shared editor.
 
     This has to happen on the server. It used to be done by each client the
     moment it saw a new problem, guarded by a check that the document was
@@ -146,10 +242,17 @@ async def _seed_starter_code(room_code: str, code_snippets, db: AsyncSession) ->
     instead of discarding the duplicates. Two people in a room reliably got
     two copies of the starter code.
 
-    There is exactly one server, so doing it here makes "seed if empty" a
-    decision taken once rather than a race between peers.
+    There is exactly one server, so doing it here makes the decision once
+    rather than as a race between peers.
+
+    `replace` is the difference between seeding and resetting. Seeding fills
+    an empty document and otherwise leaves it alone. Resetting clears what is
+    there first, which is what picking a different problem or a different
+    language means: both say "I am done with what was on screen", and leaving
+    the previous problem's Python in the editor after a switch to Java reads
+    as the switch having not worked at all.
     """
-    code = _python_snippet(code_snippets)
+    code = _starter_snippet(code_snippets, language)
     if code is None:
         return
 
@@ -157,10 +260,12 @@ async def _seed_starter_code(room_code: str, code_snippets, db: AsyncSession) ->
         doc = await document_manager.get_or_create(room_code, db)
         text = doc.get(DOCUMENT_ROOT, type=Text)
 
-        # Never overwrite work in progress: a room that already has code in it
-        # keeps it, even when the problem changes.
         if len(text) > 0:
-            return
+            if not replace:
+                return
+            # One transaction, so no client ever renders the empty moment
+            # between the clear and the insert.
+            del text[0 : len(text)]
 
         text += code
         await document_manager.save(room_code)

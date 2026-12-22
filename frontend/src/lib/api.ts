@@ -108,6 +108,14 @@ export const api = {
   submit: (code: string, source: string) =>
     request<SubmissionResult>(`/rooms/${encodeURIComponent(code)}/submit`, json({ code: source })),
 
+  /** Check against the first few cases: same cases as submit, stopped early. */
+  runTests: (code: string, source: string) =>
+    request<SubmissionResult>(`/rooms/${encodeURIComponent(code)}/run-tests`, json({ code: source })),
+
+  /** Switch the whole room's language, replacing the editor's starter code. */
+  setLanguage: (code: string, language: string) =>
+    request<{ language: string }>(`/rooms/${encodeURIComponent(code)}/language`, json({ language })),
+
   searchProblems: (params: { q?: string; difficulty?: Difficulty; limit?: number; offset?: number }) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set("q", params.q);

@@ -7,11 +7,26 @@ from app.schemas.participant import ParticipantOut, PresenceEntry
 from app.schemas.problem import ProblemOut
 
 
+class SetLanguageRequest(BaseModel):
+    language: str
+
+
+class RoomLanguage(BaseModel):
+    """What the room switched to, echoed back so the caller can confirm it.
+
+    The normalised name, which may differ from what was asked for: `py` and
+    `python3` both land on `python`.
+    """
+
+    language: str
+
+
 class RoomOut(BaseModel):
     id: uuid.UUID
     code: str
     created_at: datetime
     current_problem_id: int | None
+    current_language: str = "python"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -27,6 +42,7 @@ class RoomDetail(BaseModel):
     code: str
     created_at: datetime
     current_problem_id: int | None
+    current_language: str = "python"
     current_problem: ProblemOut | None = None
     participants: list[ParticipantOut] = []
     online: list[PresenceEntry] = []
