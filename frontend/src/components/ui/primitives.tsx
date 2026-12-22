@@ -232,11 +232,14 @@ export function Seat({
   participantId,
   self,
   size = "md",
+  voice = "off",
 }: {
   name: string;
   participantId: string;
   self?: boolean;
   size?: "sm" | "md";
+  /** "off" = not in the call, "idle" = in it and quiet, "speaking" = talking. */
+  voice?: "off" | "idle" | "speaking";
 }) {
   const initials = name
     .split(/\s+/)
@@ -249,8 +252,12 @@ export function Seat({
     <span
       className={`seat seat--${size}`}
       data-self={self || undefined}
+      data-voice={voice === "off" ? undefined : voice}
       style={{ "--seat-hue": `${hueFor(participantId)}deg` } as React.CSSProperties}
-      title={self ? `${name} (you)` : name}
+      title={
+        (self ? `${name} (you)` : name) +
+        (voice === "speaking" ? " — speaking" : voice === "idle" ? " — in voice" : "")
+      }
     >
       {initials || "?"}
     </span>

@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { WS_BASE } from "./api";
+import { VoiceMesh, type VoiceState } from "./voice";
 import { CLOSE_REASON, type ClientFrame, type Problem, type PresenceEntry, type RunResult, type ServerFrame, type SubmissionResult } from "./types";
 
 /* ──────────────────────────────────────────────────────────────────────────
@@ -50,6 +51,7 @@ export interface RoomSocketEvents {
   chat: ChatMessage[];
   problem: Problem;
   language: string;
+  voice: VoiceState;
   run: RunResult;
   submission: SubmissionResult;
   notice: { kind: "info" | "error"; text: string };
@@ -102,6 +104,9 @@ export class RoomSocket {
   private chatLog: ChatMessage[] = [];
   private listeners = new Map<keyof RoomSocketEvents, Set<Listener<never>>>();
 
+  /** The voice mesh. Idle, and holding no microphone, until someone joins. */
+  readonly voice: VoiceMesh;
+
   constructor(
     private readonly roomCode: string,
     private readonly token: string,
@@ -111,6 +116,13 @@ export class RoomSocket {
 
     this.editorDoc.on("update", this.onLocalEditorUpdate);
     this.boardDoc.on("update", this.onLocalBoardUpdate);
+
+    this.voice = new VoiceMesh({
+      announce: (kind) => this.send({ type: "voice", payload: { kind } }),
+      signal: (kind, to, data) => this.send({ type: "voice", payload: { kind, to, data } }),
+      selfId: () => this.participantId,
+    });
+    this.voice.subscribe((state) => this.emit("voice", state));
   }
 
   /* ── Subscription ─────────────────────────────────────────────────────── */
@@ -192,6 +204,7 @@ export class RoomSocket {
     if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
     this.editorDoc.off("update", this.onLocalEditorUpdate);
     this.boardDoc.off("update", this.onLocalBoardUpdate);
+    this.voice.destroy();
     this.ws?.close();
     this.ws = null;
   }
@@ -277,6 +290,9 @@ export class RoomSocket {
         if (frame.payload.event === "leave") {
           this.cursors.delete(frame.payload.participant_id);
           this.emit("cursors", new Map(this.cursors));
+          // Closing a tab never sends a voice "leave", so the room's own
+          // leave event is what actually ends most calls.
+          this.voice.onPeerLeft(frame.payload.participant_id);
         }
         break;
 
@@ -324,6 +340,32 @@ export class RoomSocket {
 
       case "set_language":
         this.emit("language", frame.payload.language);
+        break;
+
+      // A newcomer gets a "hello" back; a hello does not get one in return,
+      // which is what stops the greeting from echoing around the room.
+      case "voice_join":
+        void this.voice.onPeerJoined(frame.payload.participant_id, frame.payload.display_name, true);
+        break;
+
+      case "voice_hello":
+        void this.voice.onPeerJoined(frame.payload.participant_id, frame.payload.display_name, false);
+        break;
+
+      case "voice_leave":
+        this.voice.onPeerLeft(frame.payload.participant_id);
+        break;
+
+      case "voice_signal":
+        // Addressed signals go out over the room broadcast, so most of them
+        // are not ours.
+        if (frame.payload.to !== this.participantId) break;
+        void this.voice.onSignal(
+          frame.payload.kind,
+          frame.payload.from,
+          frame.payload.display_name,
+          frame.payload.data,
+        );
         break;
 
       case "run_result":

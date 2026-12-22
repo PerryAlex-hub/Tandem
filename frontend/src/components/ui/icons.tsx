@@ -233,3 +233,18 @@ export const BoardIcon = ({ className }: IconProps) => (
     <path d="M8 11.5v2M5.5 13.5h5" />
   </svg>
 );
+
+export const MicIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <rect x="6" y="1.75" width="4" height="7.5" rx="2" />
+    <path d="M3.5 7.25a4.5 4.5 0 0 0 9 0M8 11.75V14.25" />
+  </svg>
+);
+
+export const MicOffIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M10 3.6a2 2 0 0 0-4-.1v4.2M6 9.1a2 2 0 0 0 3.5.5" />
+    <path d="M3.5 7.25a4.5 4.5 0 0 0 6.6 3.98M12.5 7.25a4.5 4.5 0 0 1-.3 1.6" />
+    <path d="M8 11.75V14.25M2 2l12 12" />
+  </svg>
+);

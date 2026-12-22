@@ -1,0 +1,83 @@
+.voice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+
+.voice__join,
+.voice__mute,
+.voice__leave {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 var(--s-2);
+  border: var(--hair) solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.voice__join:hover:not(:disabled),
+.voice__mute:hover,
+.voice__leave:hover {
+  background: var(--bg-raised);
+}
+
+.voice__join:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.voice__join svg,
+.voice__mute svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* In the call and unmuted: the accent border says the mic is open. The icon
+   brightens only while you are actually making noise, which is the cheapest
+   possible answer to "can they hear me?". */
+.voice__mute {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.voice__mute[data-speaking] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.voice__mute[data-muted] {
+  border-color: var(--line);
+  color: var(--fg-muted);
+  background: transparent;
+}
+
+.voice__count {
+  min-width: 18px;
+  text-align: center;
+  font-size: var(--text-2xs);
+  color: var(--fg-muted);
+}
+
+.voice__leave {
+  color: var(--fg-muted);
+}
+
+.voice__error {
+  max-width: 220px;
+  font-size: var(--text-2xs);
+  color: var(--fail);
+  line-height: 1.3;
+}
+
+@media (max-width: 900px) {
+  .voice__join span,
+  .voice__mute span,
+  .voice__error {
+    display: none;
+  }
+}

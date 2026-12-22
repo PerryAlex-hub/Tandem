@@ -227,6 +227,61 @@ async def main():
         await G.send({"type":"ping","payload":{}})
         check("pong", await G.wait("pong", timeout=10) is not None)
 
+        print("\n== voice signalling ==")
+        ada_id, grace_id = ada["participant"]["id"], grace["participant"]["id"]
+
+        # Announcements go to the whole room, the sender included, so a client
+        # can tell its own announcement landed.
+        await A.send({"type":"voice","payload":{"kind":"join"}})
+        ann = await G.wait("voice_join")
+        check("voice join reaches the room",
+              ann is not None and ann["payload"]["participant_id"] == ada_id,
+              (ann or {}).get("payload"))
+        check("voice join is stamped with the real name",
+              ann is not None and ann["payload"]["display_name"] == "Ada")
+
+        await G.send({"type":"voice","payload":{"kind":"hello"}})
+        check("hello reaches the newcomer",
+              (await A.wait("voice_hello"))["payload"]["participant_id"] == grace_id)
+
+        # Addressed steps ride the same broadcast, so the "to" field has to
+        # survive intact or no client can filter on it.
+        await A.send({"type":"voice","payload":{"kind":"offer","to":grace_id,
+                                                "data":{"sdp":"v=0 fake","type":"offer"}}})
+        sig = await G.wait("voice_signal")
+        check("offer is relayed to its target",
+              sig is not None and sig["payload"]["to"] == grace_id
+              and sig["payload"]["from"] == ada_id and sig["payload"]["kind"] == "offer",
+              (sig or {}).get("payload"))
+        check("offer carries its payload through",
+              sig is not None and sig["payload"]["data"]["sdp"] == "v=0 fake")
+
+        await G.send({"type":"voice","payload":{"kind":"ice","to":ada_id,
+                                                "data":{"candidate":{"candidate":"a=x"}}}})
+        ice = await A.wait("voice_signal", lambda f: f["payload"]["kind"] == "ice")
+        check("ice is relayed", ice is not None and ice["payload"]["to"] == ada_id)
+
+        await A.send({"type":"voice","payload":{"kind":"stream-everything"}})
+        check("unknown voice step refused",
+              (await A.wait("error", lambda f: "voice step" in f["payload"]["detail"])) is not None)
+
+        await A.send({"type":"voice","payload":{"kind":"offer","data":{"sdp":"x"}}})
+        check("signal without a target refused",
+              (await A.wait("error", lambda f: "name the peer" in f["payload"]["detail"])) is not None)
+
+        await A.send({"type":"voice","payload":{"kind":"offer","to":grace_id,"data":"not-an-object"}})
+        check("signal with a non-object body refused",
+              (await A.wait("error", lambda f: "carry an object" in f["payload"]["detail"])) is not None)
+
+        await A.send({"type":"voice","payload":{"kind":"offer","to":grace_id,
+                                                "data":{"sdp":"x" * 70_000}}})
+        check("oversized signal refused",
+              (await A.wait("error", lambda f: "too large" in f["payload"]["detail"])) is not None)
+
+        await A.send({"type":"voice","payload":{"kind":"leave"}})
+        check("voice leave reaches the room",
+              (await G.wait("voice_leave"))["payload"]["participant_id"] == ada_id)
+
         print("\n== multi-tab presence ==")
         wsg2, G2 = await open_sock(code, tok_g, "Grace-tab2")
         online = (await c.get(f"{API}/rooms/{code}/online")).json()

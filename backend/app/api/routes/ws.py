@@ -18,6 +18,7 @@ stamped on by the server rather than taken from the payload.
 """
 
 import base64
+import json
 import logging
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
@@ -44,12 +45,30 @@ CLOSE_NOT_A_MEMBER = 4403
 
 # Message types a client is allowed to send. Anything else is answered with an
 # error on that socket alone and is never relayed.
-CLIENT_MESSAGE_TYPES = {"editor_update", "whiteboard_update", "cursor", "chat", "ping"}
+CLIENT_MESSAGE_TYPES = {"editor_update", "whiteboard_update", "cursor", "chat", "ping", "voice"}
 
 # Types carrying a base64 CRDT update that must decode before we relay it.
 CRDT_MESSAGE_TYPES = {"editor_update", "whiteboard_update"}
 
 MAX_CHAT_LENGTH = 2000
+
+# Voice is a peer-to-peer mesh: the audio never touches this server, only the
+# handshake does. These are the handshake steps a client may ask us to pass on.
+#
+# "join" and "leave" are announcements to the whole room, and "hello" is the
+# reply someone already in voice sends back so the newcomer learns they are
+# there. The other three are
+# addressed to one peer, but they still go out over the room broadcast with a
+# "to" field that the clients filter on, because connections live on whichever
+# worker accepted them and there is no participant -> socket registry to route
+# through. Nothing is leaked by that: an SDP offer only describes how to reach
+# a browser that every member of the mesh is already connecting to anyway.
+VOICE_ANNOUNCEMENTS = {"join", "hello", "leave"}
+VOICE_SIGNALS = {"offer", "answer", "ice"}
+
+# An SDP body is a few kilobytes. This is loose enough never to reject a real
+# one and tight enough that nobody can push the room around with it.
+MAX_VOICE_SIGNAL_LENGTH = 64_000
 
 
 @router.websocket("/ws/{room_code}")
@@ -258,6 +277,55 @@ async def _receive_loop(
                     "display_name": display_name,
                     "anchor": payload.get("anchor"),
                     "head": payload.get("head"),
+                },
+            })
+            continue
+
+        if message_type == "voice":
+            kind = payload.get("kind")
+
+            if kind in VOICE_ANNOUNCEMENTS:
+                await manager.broadcast(room_code, {
+                    "type": f"voice_{kind}",
+                    "payload": {
+                        "participant_id": str(participant_id),
+                        "display_name": display_name,
+                    },
+                })
+                continue
+
+            if kind not in VOICE_SIGNALS:
+                await manager.send_personal(
+                    websocket, _error(f"Unsupported voice step: {kind!r}")
+                )
+                continue
+
+            to = payload.get("to")
+            if not isinstance(to, str) or not to:
+                await manager.send_personal(
+                    websocket, _error("A voice signal must name the peer it is for")
+                )
+                continue
+
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                await manager.send_personal(
+                    websocket, _error("A voice signal must carry an object")
+                )
+                continue
+
+            if len(json.dumps(data)) > MAX_VOICE_SIGNAL_LENGTH:
+                await manager.send_personal(websocket, _error("Voice signal too large"))
+                continue
+
+            await manager.broadcast(room_code, {
+                "type": "voice_signal",
+                "payload": {
+                    "kind": kind,
+                    "from": str(participant_id),
+                    "display_name": display_name,
+                    "to": to,
+                    "data": data,
                 },
             })
             continue

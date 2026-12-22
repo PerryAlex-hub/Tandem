@@ -211,6 +211,7 @@ function RoomWorkspace({
     state,
     latency,
     presence,
+    voice,
     cursors,
     chat,
     problem,
@@ -430,6 +431,10 @@ function RoomWorkspace({
         presence={presence}
         selfId={selfId}
         onPickProblem={() => setPickerOpen(true)}
+        voice={voice}
+        onJoinVoice={() => void socket?.voice.join()}
+        onLeaveVoice={() => socket?.voice.leave()}
+        onToggleMute={() => socket?.voice.setMuted(!voice.muted)}
       />
 
       {fatal && (

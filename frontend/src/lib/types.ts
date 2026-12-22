@@ -141,6 +141,19 @@ export type ServerFrame =
   | { type: "run_result"; payload: RunResult }
   | { type: "submission_result"; payload: SubmissionResult }
   | { type: "set_language"; payload: { language: string } }
+  | { type: "voice_join"; payload: { participant_id: string; display_name: string } }
+  | { type: "voice_hello"; payload: { participant_id: string; display_name: string } }
+  | { type: "voice_leave"; payload: { participant_id: string; display_name: string } }
+  | {
+      type: "voice_signal";
+      payload: {
+        kind: "offer" | "answer" | "ice";
+        from: string;
+        display_name: string;
+        to: string;
+        data: Record<string, unknown>;
+      };
+    }
   | { type: "pong"; payload: Record<string, never> }
   | { type: "error"; payload: { detail: string } };
 
@@ -149,6 +162,12 @@ export type ClientFrame =
   | { type: "whiteboard_update"; payload: { update: string } }
   | { type: "cursor"; payload: { anchor: number | null; head: number | null } }
   | { type: "chat"; payload: { text: string } }
+  | {
+      type: "voice";
+      payload:
+        | { kind: "join" | "hello" | "leave" }
+        | { kind: "offer" | "answer" | "ice"; to: string; data: Record<string, unknown> };
+    }
   | { type: "ping"; payload: Record<string, never> };
 
 /** Close codes the backend uses, so the UI can explain what went wrong. */

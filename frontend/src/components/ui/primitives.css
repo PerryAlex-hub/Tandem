@@ -406,6 +406,7 @@
   letter-spacing: 0;
   flex-shrink: 0;
   user-select: none;
+  position: relative;
 }
 
 :root[data-theme="light"] .seat {
@@ -427,6 +428,32 @@
 /* Your own seat gets the accent ring, so you can find yourself instantly. */
 .seat[data-self] {
   border-color: var(--accent);
+}
+
+/* A seat in the call wears a dot in its corner rather than a ring: the ring is
+   already taken by "this is you", and the two need to be readable together. */
+.seat[data-voice]::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  box-shadow: 0 0 0 2px var(--bg);
+  transition: background 120ms linear, transform 120ms linear;
+}
+
+.seat[data-voice="speaking"]::after {
+  background: var(--accent);
+  transform: scale(1.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seat[data-voice]::after {
+    transition: none;
+  }
 }
 
 /* ── Keyboard hint ───────────────────────────────────────────────────────── */

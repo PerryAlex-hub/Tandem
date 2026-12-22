@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RoomSocket, type ChatMessage, type ConnectionState, type RemoteCursor } from "../lib/room-socket";
 import type { Problem, PresenceEntry, RunResult, SubmissionResult } from "../lib/types";
+import type { VoiceState } from "../lib/voice";
 
 export interface Notice {
   id: number;
@@ -37,6 +38,18 @@ export function useRoomSocket(roomCode: string, token: string | null) {
   const [fatal, setFatal] = useState<string | null>(null);
   const [editorSynced, setEditorSynced] = useState(false);
 
+  /* Voice starts switched off. Nothing asks for the microphone until someone
+     presses Join, which is both the polite default and the only way browsers
+     will grant the permission without looking like a trick. */
+  const [voice, setVoice] = useState<VoiceState>({
+    joined: false,
+    connecting: false,
+    muted: false,
+    speaking: false,
+    peers: [],
+    error: null,
+  });
+
   useEffect(() => {
     if (!token) return;
 
@@ -65,6 +78,7 @@ export function useRoomSocket(roomCode: string, token: string | null) {
       instance.on("notice", ({ kind, text }) => pushNotice(kind, text)),
       instance.on("fatal", setFatal),
       instance.on("editorSynced", setEditorSynced),
+      instance.on("voice", setVoice),
     ];
 
     instance.connect();
@@ -92,6 +106,7 @@ export function useRoomSocket(roomCode: string, token: string | null) {
   }, []);
 
   return {
+    voice,
     language,
     setLanguage,
     socket,
