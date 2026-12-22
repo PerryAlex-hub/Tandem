@@ -63,25 +63,58 @@
   color: var(--fg-muted);
 }
 
-.landing__facts {
-  display: flex;
-  gap: var(--s-8);
-  margin-top: var(--s-8);
-  padding-top: var(--s-5);
+/* What is in a room, as a spec sheet rather than a feature grid. Each row is
+   a monospace tag against a hairline, which is the same vocabulary the app
+   itself uses — no cards, no icons, nothing that needed a shadow to read as a
+   group. */
+.landing__kit {
+  margin-top: var(--s-6);
   border-top: var(--hair) solid var(--line);
 }
 
-.landing__facts li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.landing__kit li {
+  display: grid;
+  grid-template-columns: 5.5rem 1fr;
+  gap: var(--s-4);
+  align-items: baseline;
+  padding: var(--s-3) 0;
+  border-bottom: var(--hair) solid var(--line);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  letter-spacing: var(--track-tight);
+  color: var(--fg-muted);
 }
 
-.landing__factnum {
+.landing__kittag {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.landing__count {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  margin-top: var(--s-4);
+}
+
+.landing__count .tnum {
+  font-family: var(--font-mono);
   font-size: var(--text-lg);
   font-weight: 700;
-  color: var(--fg);
   letter-spacing: -0.02em;
+  color: var(--fg);
+}
+
+@media (max-width: 620px) {
+  .landing__kit li {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }
 
 /* ── The form panel ──────────────────────────────────────────────────────── */

@@ -31,6 +31,17 @@ export function LandingPage() {
     refetchInterval: 30_000,
   });
 
+  /* The catalogue size, read from the backend rather than written into the
+     page. It was hard-coded at 4,068 and had been wrong ever since the
+     premium-only problems were dropped from the catalogue; a number on a
+     landing page that nobody owns is a number that quietly goes stale. */
+  const catalogue = useQuery({
+    queryKey: ["problem-count"],
+    queryFn: () => api.countProblems({}),
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+  });
+
   useEffect(() => {
     if (!name) nameRef.current?.focus();
   }, [name]);
@@ -93,6 +104,11 @@ export function LandingPage() {
   const offline = health.isError;
   const degraded = health.data?.status === "degraded";
 
+  /* Until the count arrives the sentence reads without it, rather than
+     flashing a placeholder number that is wrong for a moment. */
+  const problemCount = catalogue.data?.total;
+  const problemsPhrase = problemCount ? `${problemCount.toLocaleString()} problems` : "the catalogue";
+
   return (
     <div className="landing dotgrid">
       <header className="landing__bar hair-b">
@@ -114,23 +130,41 @@ export function LandingPage() {
               one keyboard.
             </h1>
             <p className="landing__lede">
-              A shared editor, a shared whiteboard and a sandboxed runner. Open a room, send the code,
-              work the problem together. No accounts.
+              Open a room, send the six-character code, work the problem together. Nothing to install
+              and nothing to sign up for.
             </p>
-            <ul className="landing__facts">
+
+            {/* What is actually in a room, named plainly. The three numbers
+                that used to sit here counted the wrong things: one of them was
+                stale, one was zero, and one was the name of a data structure. */}
+            <ul className="landing__kit">
               <li>
-                <span className="landing__factnum tnum">4,068</span>
-                <Label>problems</Label>
+                <span className="landing__kittag">editor</span>
+                <span>
+                  One document, live cursors, and whichever of thirteen languages the room picks.
+                </span>
               </li>
               <li>
-                <span className="landing__factnum tnum">0</span>
-                <Label>sign-ups</Label>
+                <span className="landing__kittag">voice</span>
+                <span>Talk it through. Your browser’s microphone, peer to peer, nothing to install.</span>
               </li>
               <li>
-                <span className="landing__factnum">CRDT</span>
-                <Label>conflict-free</Label>
+                <span className="landing__kittag">board</span>
+                <span>
+                  Trees, graphs, DP tables and call stacks, built from the notation the problem already
+                  gave you.
+                </span>
+              </li>
+              <li>
+                <span className="landing__kittag">runner</span>
+                <span>Run against the real test set, not just the examples in the prompt.</span>
               </li>
             </ul>
+
+            <p className="landing__count">
+              <span className="tnum">{problemCount ? problemCount.toLocaleString() : "—"}</span>
+              <Label>problems in the catalogue</Label>
+            </p>
           </section>
 
           {/* ── Form ──────────────────────────────────────────────────── */}
@@ -212,8 +246,8 @@ export function LandingPage() {
 
               {offline && (
                 <p className="landing__error" role="alert">
-                  Cannot reach the backend at the configured address. Start it with{" "}
-                  <code>uvicorn app.main:app</code>.
+                  Cannot reach the server right now. It may be waking up — give it a minute and try
+                  again.
                 </p>
               )}
 
@@ -236,9 +270,9 @@ export function LandingPage() {
           <ol className="landing__steps">
             {[
               ["01", "Open a room", "You get a six-character code. That code is the invitation."],
-              ["02", "Pick a problem", "Search 4,068 of them, or roll the dice. Everyone sees it at once."],
-              ["03", "Work it together", "One editor, one whiteboard, live cursors. No merge conflicts, ever."],
-              ["04", "Run it for real", "Code executes in a sandbox. Results land for the whole room."],
+              ["02", "Pick a problem", `Search ${problemsPhrase}, or roll the dice. Everyone lands on it at once.`],
+              ["03", "Work it together", "One editor, live cursors, voice, and a board for the diagram."],
+              ["04", "Run it for real", "Code runs in a sandbox against the real tests, for the whole room."],
             ].map(([n, title, body]) => (
               <li key={n} className="landing__step">
                 <span className="landing__stepnum tnum">{n}</span>

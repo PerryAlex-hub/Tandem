@@ -137,7 +137,11 @@ export function ProblemPicker({
             className="picker__input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search 4,068 problems by title…"
+            placeholder={
+              /* The placeholder only shows while the box is empty, so this
+                 count is the whole catalogue rather than a filtered match. */
+              totalCount ? `Search ${totalCount.toLocaleString()} problems by title…` : "Search problems by title…"
+            }
             spellCheck={false}
             aria-label="Search problems"
           />
