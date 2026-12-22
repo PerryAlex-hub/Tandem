@@ -1,0 +1,120 @@
+# Render Blueprint: the Tandem backend and its Key Value store.
+#
+# This describes only what Render hosts. Two dependencies live elsewhere on
+# purpose, because Render's free tier cannot hold them:
+#
+#   Postgres   -> Neon. A free Render Postgres is deleted 30 days after it is
+#                 created, which would take the rooms, problems and board
+#                 snapshots with it. Neon's free tier has no such clock, and
+#                 app/db/session.py is already tuned for it.
+#
+#   Execution  -> Paiza.IO, a hosted runner that needs no account and no card.
+#                 Piston would be stronger, but it jails code with a privileged
+#                 container, which Render grants on no plan, and the public
+#                 Piston at emkc.org has been key-only since 15 Feb 2026. See
+#                 EXECUTION_BACKEND below and app/services/runners/.
+#
+# Only one free web service can run around the clock: the 750 free instance
+# hours a month are shared across a whole workspace, and a second always-on
+# service would exhaust them and suspend both. That is why the LeetCode API
+# container is not here either — see README for seeding problems instead.
+#
+# Validate changes with: render blueprints validate render.yaml
+
+services:
+  - type: web
+    name: tandem-api
+    runtime: python
+    plan: free
+    region: oregon
+    rootDir: backend
+    # Migrations run in the build, not at startup. Render's pre-deploy hook is
+    # a paid feature, and putting `alembic upgrade head` in the start command
+    # would re-run it on every spin-up from sleep — including the several that
+    # happen in a quiet afternoon.
+    buildCommand: pip install -r requirements.txt && alembic upgrade head
+    # $PORT is assigned by Render and is not stable across deploys, so it must
+    # be read rather than hardcoded. One worker: free instances have 0.1 CPU
+    # and 512 MB, and a second worker would not share the in-process CRDT
+    # documents with the first anyway.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+
+      # Set in the dashboard, not here. Neon's URL contains a password.
+      - key: DATABASE_URL
+        sync: false
+
+      # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+      - key: SECRET_KEY
+        generateValue: true
+
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tandem-kv
+          property: connectionString
+
+      # Which runner executes Run and Submit.
+      #
+      # paiza is hosted and needs no account, key or card, which is what makes
+      # a working deployment free. Its ceiling: the time limit is Paiza's and
+      # is a few seconds, it is a public service with no agreement behind it,
+      # and room code is sent to a third party.
+      #
+      # To move to your own Piston later, set this to "piston" and add
+      # PISTON_BASE pointing at it. Nothing else changes.
+      - key: EXECUTION_BACKEND
+        value: paiza
+
+      # Any origin may call the API. Nothing here is credentialed -- no
+      # cookies, no Authorization header -- and the participant token travels
+      # in the websocket query string, which CORS does not govern, so an
+      # allowlist would guard nothing. It also means Vercel preview deployments
+      # work without adding each new domain by hand.
+      - key: CORS_ORIGINS
+        value: "*"
+
+      - key: EXECUTION_TIMEOUT_MS
+        value: "8000"
+
+      # Below Neon's idle-connection timeout. See app/db/session.py.
+      - key: DB_POOL_RECYCLE_SECONDS
+        value: "280"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "10"
+      - key: DB_ECHO
+        value: "false"
+
+      - key: TOKEN_TTL_MINUTES
+        value: "1440"
+
+      # Intentionally unreachable. Problem bodies are fetched lazily from a
+      # self-hosted LeetCode API container, which is not deployed here -- see
+      # the note at the top about the 750-hour allowance. Instead every body
+      # was cached into Postgres up front by
+      # app/scripts/prefetch_problem_bodies.py, so this is never called: each
+      # problem is a plain database read. If the catalog is ever re-seeded with
+      # new problems, run that script again rather than deploying this.
+      - key: LEETCODE_API_BASE
+        value: http://127.0.0.1:3001
+
+  # Presence, the hot CRDT cache and the pub/sub fan-out between sockets.
+  - type: keyvalue
+    name: tandem-kv
+    plan: free
+    region: oregon
+    # Empty list = reachable only from inside Render's private network, which
+    # is where the API talks to it. Required by the spec; do not widen it.
+    ipAllowList: []
+    # The free plan is 25 MB and keeps nothing on disk. Under noeviction a full
+    # instance makes *writes* fail, which surfaces as an exception mid-join;
+    # under LRU it drops the coldest key instead, and every kind of key here
+    # survives that. Presence rebuilds as people reconnect, and a dropped CRDT
+    # cache entry falls back to the Postgres snapshot that snapshot_flush.py
+    # writes every 30 seconds. Losing the oldest room is the better failure.
+    maxmemoryPolicy: allkeys-lru
