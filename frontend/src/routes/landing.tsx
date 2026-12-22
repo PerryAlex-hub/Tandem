@@ -125,46 +125,53 @@ export function LandingPage() {
           <section className="landing__hero">
             <p className="landing__eyebrow label">Collaborative coding rooms</p>
             <h1 className="landing__title">
-              Two people,
+              Share a room,
               <br />
-              one keyboard.
+              not a screen.
             </h1>
             <p className="landing__lede">
-              Open a room, send the six-character code, work the problem together. Nothing to install
-              and nothing to sign up for.
+              Send the six-character code. Everyone lands in the same editor, the same board and the
+              same call. Nothing to install, nothing to sign up for.
             </p>
+          </section>
 
-            {/* What is actually in a room, named plainly. The three numbers
-                that used to sit here counted the wrong things: one of them was
-                stale, one was zero, and one was the name of a data structure. */}
+          {/* What is actually in a room, named plainly. A sibling of the hero
+              rather than part of it, so that on a narrow screen the form can
+              come first and the features read underneath it. */}
+          <section className="landing__spec">
             <ul className="landing__kit">
               <li>
                 <span className="landing__kittag">editor</span>
-                <span>
-                  One document, live cursors, and whichever of thirteen languages the room picks.
-                </span>
+                <span>One document, live cursors, and any of thirteen languages.</span>
               </li>
               <li>
                 <span className="landing__kittag">voice</span>
-                <span>Talk it through. Your browser’s microphone, peer to peer, nothing to install.</span>
+                <span>Talk it through. Your browser’s microphone, peer to peer.</span>
               </li>
               <li>
                 <span className="landing__kittag">board</span>
-                <span>
-                  Trees, graphs, DP tables and call stacks, built from the notation the problem already
-                  gave you.
-                </span>
+                <span>Trees, graphs, DP tables and call stacks, from notation.</span>
               </li>
               <li>
                 <span className="landing__kittag">runner</span>
-                <span>Run against the real test set, not just the examples in the prompt.</span>
+                <span>Run against the real test set, not just the examples.</span>
+              </li>
+              <li>
+                <span className="landing__kittag">catalogue</span>
+                {/* Reads as a sentence either way. A placeholder dash where a
+                    number belongs just looks like something failed. */}
+                <span>
+                  {problemCount ? (
+                    <>
+                      <span className="tnum">{problemCount.toLocaleString()}</span> problems,
+                      searchable, or roll the dice.
+                    </>
+                  ) : (
+                    "Searchable by title, or roll the dice for one."
+                  )}
+                </span>
               </li>
             </ul>
-
-            <p className="landing__count">
-              <span className="tnum">{problemCount ? problemCount.toLocaleString() : "—"}</span>
-              <Label>problems in the catalogue</Label>
-            </p>
           </section>
 
           {/* ── Form ──────────────────────────────────────────────────── */}

@@ -1,6 +1,16 @@
+/* The page is meant to sit on one screen rather than be scrolled through.
+   It is a flex column the height of the viewport, and the main block takes
+   the leftover room and centres itself in it.
+
+   overflow-y stays `auto` as a floor, not as the normal case: on a phone in
+   landscape, or with the browser text size turned well up, the content
+   genuinely cannot fit, and clipping it would put the Join button somewhere
+   unreachable. */
 .landing {
   height: 100%;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   background-color: var(--bg);
 }
 
@@ -23,19 +33,51 @@
 }
 
 .landing__main {
-  max-width: 1080px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--s-8);
+  width: 100%;
+  /* Wider box and a thinner gutter than before: at 1080px the page wore a
+     few hundred pixels of empty margin on each side of a typical laptop. */
+  max-width: 1320px;
   margin: 0 auto;
-  padding: var(--s-16) var(--s-6) var(--s-10);
+  padding: var(--s-6) var(--s-5);
+  /* Lets the flex child shrink rather than forcing the parent to scroll. */
+  min-height: 0;
 }
 
 /* Two columns: the pitch on the left, the form on the right. The form is the
    only framed object on the page, which is what makes it the focal point
-   without needing a shadow or a glow. */
+   without needing a shadow or a glow.
+
+   Named areas rather than source order, because the order that reads best is
+   not the order that works on a phone: there the form has to come before the
+   feature list, or the only button on the page starts below the fold. */
 .landing__col {
   display: grid;
-  grid-template-columns: 1fr 352px;
-  gap: var(--s-16);
+  grid-template-columns: minmax(0, 1fr) 352px;
+  grid-template-areas:
+    "hero form"
+    "spec form";
+  grid-template-rows: auto 1fr;
+  column-gap: var(--s-10);
+  row-gap: var(--s-6);
   align-items: start;
+}
+
+.landing__hero {
+  grid-area: hero;
+}
+.landing__spec {
+  grid-area: spec;
+  /* The hairlines are the structure here, so they should end near where the
+     sentences do rather than running the full width of a wide column. */
+  max-width: 660px;
+}
+.landing__panel {
+  grid-area: form;
 }
 
 .landing__eyebrow {
@@ -44,9 +86,11 @@
 }
 
 .landing__title {
-  margin-top: var(--s-5);
+  margin-top: var(--s-4);
   font-family: var(--font-mono);
-  font-size: clamp(2.25rem, 5.5vw, 3.75rem);
+  /* Also bounded by viewport height: on a short laptop screen a 60px headline
+     is what pushes the Join button off the bottom. */
+  font-size: clamp(2rem, min(5.5vw, 7.5vh), 3.5rem);
   font-weight: 700;
   line-height: 0.98;
   letter-spacing: -0.035em;
@@ -54,7 +98,7 @@
 }
 
 .landing__lede {
-  margin-top: var(--s-5);
+  margin-top: var(--s-4);
   max-width: 46ch;
   font-family: var(--font-sans);
   font-size: var(--text-md);
@@ -68,22 +112,27 @@
    itself uses — no cards, no icons, nothing that needed a shadow to read as a
    group. */
 .landing__kit {
-  margin-top: var(--s-6);
   border-top: var(--hair) solid var(--line);
 }
 
 .landing__kit li {
   display: grid;
-  grid-template-columns: 5.5rem 1fr;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
   gap: var(--s-4);
   align-items: baseline;
-  padding: var(--s-3) 0;
+  padding: var(--s-2) 0;
   border-bottom: var(--hair) solid var(--line);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
-  line-height: 1.55;
+  line-height: 1.5;
   letter-spacing: var(--track-tight);
   color: var(--fg-muted);
+}
+
+.landing__kit .tnum {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--fg);
 }
 
 .landing__kittag {
@@ -95,27 +144,7 @@
   color: var(--accent);
 }
 
-.landing__count {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-2);
-  margin-top: var(--s-4);
-}
 
-.landing__count .tnum {
-  font-family: var(--font-mono);
-  font-size: var(--text-lg);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--fg);
-}
-
-@media (max-width: 620px) {
-  .landing__kit li {
-    grid-template-columns: 1fr;
-    gap: 2px;
-  }
-}
 
 /* ── The form panel ──────────────────────────────────────────────────────── */
 
@@ -268,20 +297,19 @@
 /* ── Steps ───────────────────────────────────────────────────────────────── */
 
 .landing__foot {
-  margin-top: var(--s-16);
-  padding-top: var(--s-5);
+  padding-top: var(--s-4);
   border-top: var(--hair) solid var(--line);
 }
 
 .landing__steps {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--s-6);
-  margin-top: var(--s-5);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-5);
+  margin-top: var(--s-4);
 }
 
 .landing__step {
-  padding-top: var(--s-3);
+  padding-top: var(--s-2);
   border-top: 2px solid var(--line-strong);
   transition: border-color var(--motion);
 }
@@ -345,24 +373,198 @@
 
 /* ── Responsive ──────────────────────────────────────────────────────────── */
 
+/* Below this the form no longer fits beside the pitch, so the page becomes one
+   column — and the form moves up to sit directly under the headline. The
+   feature list and the steps are what you read *after* deciding to open a
+   room, so they belong below the button, not above it. */
 @media (max-width: 900px) {
   .landing__main {
-    padding: var(--s-10) var(--s-4) var(--s-8);
+    justify-content: flex-start;
+    gap: var(--s-6);
+    padding: var(--s-5) var(--s-4);
   }
   .landing__col {
-    grid-template-columns: 1fr;
-    gap: var(--s-8);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "hero"
+      "form"
+      "spec";
+    grid-template-rows: auto;
+    row-gap: var(--s-5);
   }
-  .landing__steps {
-    grid-template-columns: repeat(2, 1fr);
+  .landing__panel {
+    /* The panel is a fixed 352px in the two-column layout; here it should
+       simply be as wide as the screen allows. */
+    max-width: 480px;
+    width: 100%;
+  }
+  /* The four steps explain the product. On one column there is no room for
+     both them and the thing they describe, and the form is the product, so
+     the explanation is what goes. */
+  .landing__foot {
+    display: none;
   }
 }
 
-@media (max-width: 520px) {
-  .landing__steps {
-    grid-template-columns: 1fr;
+@media (max-width: 560px) {
+  .landing__bar {
+    padding: 0 var(--s-3);
   }
-  .landing__facts {
+  .landing__main {
+    padding: var(--s-4) var(--s-3);
+  }
+  .landing__lede {
+    font-size: var(--text-sm);
+  }
+  /* Tag over text rather than beside it: a 5.5rem column leaves too little
+     room for the sentence on a narrow phone. */
+  .landing__kit li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+    padding: var(--s-2) 0;
+  }
+  .landing__title {
+    font-size: clamp(1.75rem, 9vw, 2.25rem);
+  }
+  /* Tighter rows and smaller type: on a phone this list is a summary of what
+     a room holds, read once, not a spec sheet to be studied. */
+  .landing__kit li {
+    padding: 5px 0;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+  .landing__form {
+    gap: var(--s-3);
+    padding: var(--s-4) var(--s-4);
+  }
+  .landing__joinrow {
+    flex-wrap: wrap;
+  }
+  .landing__codewrap {
+    flex-basis: 100%;
+  }
+  /* Once it has wrapped onto its own line it should own that line, rather
+     than sitting as a small button against a lot of empty space. */
+  .landing__joinrow > button {
+    flex: 1;
+  }
+}
+
+/* A short viewport — a laptop with a small screen, or a phone turned sideways.
+   The headline is already bounded by vh; these are the other things that can
+   be given up before the page has to scroll. */
+@media (max-height: 760px) and (min-width: 901px) {
+  .landing__main {
     gap: var(--s-5);
+    padding: var(--s-4) var(--s-5);
+  }
+  .landing__col {
+    row-gap: var(--s-4);
+  }
+  .landing__lede {
+    margin-top: var(--s-3);
+  }
+  .landing__stepbody {
+    display: none;
+  }
+}
+
+/* Shorter still: the steps go entirely rather than squeezing everything else
+   down to nothing. They explain the product; the form *is* the product. */
+@media (max-height: 620px) and (min-width: 901px) {
+  .landing__foot {
+    display: none;
+  }
+}
+
+/* Touch devices in landscape have almost no height to work with, and the
+   on-screen keyboard takes a further chunk once the name field is focused. */
+/* Touch devices in landscape have almost no height to work with, and the
+   on-screen keyboard takes a further chunk once the name field is focused.
+   Here the pitch is cut to a headline and the form carries the page. */
+@media (max-height: 520px) {
+  .landing__main {
+    justify-content: flex-start;
+    gap: var(--s-4);
+    padding: var(--s-3) var(--s-4);
+  }
+  .landing__foot {
+    display: none;
+  }
+  .landing__lede {
+    display: none;
+  }
+  .landing__title {
+    margin-top: var(--s-2);
+    font-size: 1.5rem;
+  }
+  .landing__hint {
+    display: none;
+  }
+  .landing__form {
+    gap: var(--s-2);
+    padding: var(--s-3);
+  }
+  .landing__panelhead {
+    height: 32px;
+  }
+}
+
+/* Very small phones. The headline and the form are the whole page here; the
+   lede repeats what the headline already said well enough. */
+@media (max-width: 400px) {
+  .landing__main {
+    padding: var(--s-3);
+  }
+  .landing__lede {
+    display: none;
+  }
+  .landing__title {
+    margin-top: var(--s-3);
+  }
+  .landing__hero {
+    padding-bottom: var(--s-1);
+  }
+  /* The keyboard hint is a nicety for someone with a keyboard. */
+  .landing__hint {
+    display: none;
+  }
+  .landing__form {
+    gap: var(--s-2);
+    padding: var(--s-3);
+  }
+}
+
+/* Small and short together — the oldest phones still in use. At 320x568 the
+   form alone is most of the screen, so the feature list goes and the page
+   becomes the one thing a visitor came to do. */
+@media (max-width: 560px) and (max-height: 620px) {
+  .landing__spec {
+    display: none;
+  }
+}
+
+/* Wide and short at once — a laptop in a small window, or a tablet in
+   landscape. There is room beside the form again, so use it rather than
+   stacking into a page that has to scroll. */
+@media (max-height: 520px) and (min-width: 720px) {
+  .landing__col {
+    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-areas:
+      "hero form"
+      "spec form";
+    grid-template-rows: auto 1fr;
+    column-gap: var(--s-6);
+  }
+  .landing__panel {
+    max-width: none;
+  }
+  .landing__lede {
+    display: block;
+  }
+  /* Shorter than the form it sits next to, or the row it shares grows and the
+     page scrolls anyway. */
+  .landing__kit li:nth-child(n + 4) {
+    display: none;
   }
 }
