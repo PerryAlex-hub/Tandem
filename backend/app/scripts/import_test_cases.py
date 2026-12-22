@@ -74,6 +74,36 @@ async def fetch_records(client: httpx.AsyncClient, url: str):
                 pass
 
 
+# Text that is meant to be a structured literal starts with one of these. If
+# one of those fails to parse it is genuinely malformed and the case is worth
+# dropping; anything else is a plain string that simply arrived unquoted.
+_STRUCTURED_START = tuple('[{("\'-0123456789')
+_KEYWORDS = {"true", "false", "null", "none"}
+
+
+def parse_expected(text: str):
+    """The expected answer of one case, as a Python value.
+
+    The dataset writes a string answer without quotes -- `XLIV`, not `"XLIV"`
+    -- and `literal_eval` reads a bare word as a variable name and refuses it.
+    That one detail silently cost every problem whose answer is a string:
+    integer-to-roman, longest-common-prefix, minimum-window-substring and 117
+    others imported zero cases and fell back to grading on three examples.
+
+    So: try to read it as a literal, and if that fails and it does not look
+    like one, take it at face value as a string.
+    """
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        return parse_value(text)
+    except TestCaseError:
+        if text.startswith(_STRUCTURED_START) or text.lower() in _KEYWORDS:
+            raise
+        return text
+
+
 def build_cases(record: dict, param_names: list[str]) -> list[dict]:
     """Convert one record's cases into positional {"args", "expected"} form.
 
@@ -97,7 +127,7 @@ def build_cases(record: dict, param_names: list[str]) -> list[dict]:
         # The first run died on exactly that, 400 problems in.
         try:
             args = to_positional(item.get("input") or "", param_names)
-            expected = parse_value(item.get("output") or "")
+            expected = parse_expected(item.get("output") or "")
         except Exception:
             # Deliberately broad. This is a best-effort import of thirty-six
             # thousand generated cases; any one of them being malformed in a
@@ -167,10 +197,21 @@ async def load_signatures() -> dict[str, tuple[int, list[str]]]:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=None, help="stop after this many problems")
+    parser.add_argument(
+        "--missing-only",
+        action="store_true",
+        help="skip problems that already have cases, so a backfill does not rewrite 2,000 rows",
+    )
     args = parser.parse_args()
 
     signatures = await load_signatures()
     logger.info("%s problems have parseable Python signatures", len(signatures))
+
+    already: set[str] = set()
+    if args.missing_only:
+        async with AsyncSessionLocal() as db:
+            already = set((await db.execute(select(ProblemTest.title_slug))).scalars().all())
+        logger.info("%s problems already have cases and will be skipped", len(already))
 
     imported = unmatched = unusable = 0
     batch: list[dict] = []
@@ -180,6 +221,8 @@ async def main() -> None:
             logger.info("Reading %s", url.rsplit("/", 1)[-1])
             async for record in fetch_records(client, url):
                 slug = record.get("task_id")
+                if slug in already:
+                    continue
                 match = signatures.get(slug)
                 if match is None:
                     unmatched += 1
