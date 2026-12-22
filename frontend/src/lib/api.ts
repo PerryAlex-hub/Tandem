@@ -11,7 +11,14 @@ import type {
   SubmissionResult,
 } from "./types";
 
-export const API_BASE = (import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000").replace(/\/$/, "");
+/* Read at build time, not at runtime: Next inlines NEXT_PUBLIC_* into the
+ * client bundle, so this is a literal by the time a browser sees it. That is
+ * why it must be set in Vercel *before* the build, and why changing it means a
+ * redeploy rather than a restart.
+ *
+ * Written as a full `process.env.NEXT_PUBLIC_API_BASE` lookup rather than
+ * destructured, because the inliner only substitutes the complete expression. */
+export const API_BASE = (process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 
 /** ws:// or wss:// derived from the API base, so one env var configures both. */
 export const WS_BASE = API_BASE.replace(/^http/, "ws");

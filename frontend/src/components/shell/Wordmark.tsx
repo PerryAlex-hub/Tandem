@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import Link from "next/link";
 import "./Wordmark.css";
 
 /* The mark: two offset bars for the two people in a room, then the name with
@@ -18,7 +18,7 @@ export function Wordmark({ asLink = true }: { asLink?: boolean }) {
 
   if (!asLink) return content;
   return (
-    <Link to="/" className="wordmark__link" aria-label="Tandem home">
+    <Link href="/" className="wordmark__link" aria-label="Tandem home">
       {content}
     </Link>
   );

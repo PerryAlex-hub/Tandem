@@ -1,5 +1,7 @@
+"use client";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../lib/api";
 import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from "../lib/session";
@@ -49,9 +51,12 @@ const PANE_KEYS: Record<string, Pane | null> = {
   "0": null,
 };
 
-export function RoomPage() {
-  const { code } = useParams({ from: "/r/$code" });
-  const roomCode = code.toUpperCase();
+export function RoomPage({ code }: { code: string }) {
+  /* Codes are generated and stored uppercase, but a URL typed or pasted by
+     hand may not be, and a room link is meant to be readable down a phone
+     line. Normalising here means `/r/abc234` and `/r/ABC234` are one room, in
+     the seat lookup and in every request made from this page. */
+  const roomCode = decodeURIComponent(code).toUpperCase();
   const [seat, setSeat] = useState(() => readSeat(roomCode));
 
   // Without a seat for this room, the join gate runs first. This is the case
@@ -82,7 +87,7 @@ function JoinGate({
   roomCode: string;
   onSeated: (seat: ReturnType<typeof readSeat>) => void;
 }) {
-  const navigate = useNavigate();
+  const router = useRouter();
   const [name, setName] = useState(readRememberedName);
   const [error, setError] = useState<string | null>(null);
 
@@ -127,7 +132,7 @@ function JoinGate({
               <p className="gate__body-text">
                 That room does not exist, or it was never created. Check the code and try again.
               </p>
-              <Button variant="primary" onClick={() => navigate({ to: "/" })}>
+              <Button variant="primary" onClick={() => router.push("/")}>
                 Back to start
               </Button>
             </>

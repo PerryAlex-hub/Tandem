@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import Link from "next/link";
 import { Wordmark } from "../components/shell/Wordmark";
 import { Label } from "../components/ui/primitives";
 import "./room.css";
@@ -17,7 +17,7 @@ export function NotFoundPage() {
             That address does not match a room. Room links look like <code>/r/ABC234</code>.
           </p>
           <p className="gate__body-text">
-            <Link to="/">Back to start</Link>
+            <Link href="/">Back to start</Link>
           </p>
         </div>
       </div>

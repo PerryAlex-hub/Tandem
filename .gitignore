@@ -20,6 +20,7 @@ node_modules/
 out/
 dist/
 .vite/
+*.tsbuildinfo
 
 # Editor / OS
 .vscode/

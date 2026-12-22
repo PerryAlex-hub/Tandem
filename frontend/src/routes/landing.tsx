@@ -1,5 +1,7 @@
+"use client";
+
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../lib/api";
 import { readRememberedName, rememberName, writeSeat } from "../lib/session";
@@ -14,7 +16,7 @@ const CODE_LENGTH = 6;
 const CODE_ALPHABET = /^[BCDFGHJKLMNPQRSTVWXYZ23456789]*$/;
 
 export function LandingPage() {
-  const navigate = useNavigate();
+  const router = useRouter();
   const [name, setName] = useState(readRememberedName);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export function LandingPage() {
     onSuccess: (seat) => {
       rememberName(name);
       writeSeat({ token: seat.token, participant: seat.participant, roomCode: seat.room_code });
-      navigate({ to: "/r/$code", params: { code: seat.room_code } });
+      router.push(`/r/${seat.room_code}`);
     },
     onError: (err) => setError(err instanceof ApiError ? err.message : "Could not join that room."),
   });
@@ -57,7 +59,7 @@ export function LandingPage() {
     onSuccess: (seat) => {
       rememberName(name);
       writeSeat({ token: seat.token, participant: seat.participant, roomCode: seat.room_code });
-      navigate({ to: "/r/$code", params: { code: seat.room_code } });
+      router.push(`/r/${seat.room_code}`);
     },
     onError: (err) => setError(err instanceof ApiError ? err.message : "Could not create a room."),
   });
