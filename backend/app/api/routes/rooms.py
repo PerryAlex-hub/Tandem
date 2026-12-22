@@ -20,7 +20,8 @@ from app.services.runners import ExecutionError, UnsupportedLanguage, execute_co
 from app.services.problem_service import get_problem, get_problem_out, problem_to_schema
 from app.core.document_manager import ROOT_NAME as DOCUMENT_ROOT, document_manager
 from app.services.room_service import create_room, get_room_by_code, set_current_problem
-from app.services.submission_service import run_submission
+from app.services.problem_test_service import load_cases
+from app.services.submission_service import RUN_SAMPLE_SIZE, run_submission
 
 logger = logging.getLogger(__name__)
 
@@ -223,15 +224,12 @@ async def run_code_endpoint(
     return run_result
 
 
-@router.post("/{code}/submit", response_model=SubmissionResult)
-async def submit_code_endpoint(
-    code: str,
-    payload: SubmitRequest,
-    db: AsyncSession = Depends(get_db),
-):
-    """Grade code against the current problem's worked examples."""
-    room = await _require_room(db, code)
+async def _grade(db: AsyncSession, room, submitted: str, *, limit: int | None) -> dict:
+    """Load the room's problem and grade against it.
 
+    Shared by Run-tests and Submit so the two can never disagree about which
+    cases exist or what order they are in; `limit` is the only difference.
+    """
     if room.current_problem_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -245,7 +243,48 @@ async def submit_code_endpoint(
             detail="The room's problem could not be loaded",
         )
 
-    result = await run_submission(problem, payload.code)
+    return await run_submission(
+        problem,
+        submitted,
+        imported_cases=await load_cases(db, problem.frontend_id),
+        limit=limit,
+    )
+
+
+@router.post("/{code}/run-tests", response_model=SubmissionResult)
+async def run_tests_endpoint(
+    code: str,
+    payload: SubmitRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Check code against the first few test cases.
+
+    The quick half of grading: same cases as Submit, same order, just the
+    first few, so it comes back in a second or two. Passing it means you are
+    not obviously wrong, which is what you want while still writing.
+    """
+    room = await _require_room(db, code)
+    result = await _grade(db, room, payload.code, limit=RUN_SAMPLE_SIZE)
+    result["kind"] = "run"
+
+    await manager.broadcast(room.code, {"type": "submission_result", "payload": result})
+    return result
+
+
+@router.post("/{code}/submit", response_model=SubmissionResult)
+async def submit_code_endpoint(
+    code: str,
+    payload: SubmitRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Grade code against the problem's full test set.
+
+    That is the imported set where one exists, and the worked examples
+    otherwise. The response shape is the same either way.
+    """
+    room = await _require_room(db, code)
+    result = await _grade(db, room, payload.code, limit=None)
+    result["kind"] = "submit"
 
     await manager.broadcast(room.code, {"type": "submission_result", "payload": result})
 

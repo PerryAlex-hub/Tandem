@@ -22,18 +22,24 @@ from app.models.problem import Problem
 from app.models.problem_catalog import ProblemCatalog
 from app.schemas.problem import ProblemOut
 from app.schemas.submission import GradingSupport
+from app.services.problem_test_service import count_cases
 
 logger = logging.getLogger(__name__)
 
 
-def problem_to_schema(problem: Problem) -> ProblemOut:
-    """Serialise a problem, including whether Submit can grade it."""
+def problem_to_schema(problem: Problem, imported_cases: int = 0) -> ProblemOut:
+    """Serialise a problem, including whether Submit can grade it.
+
+    `imported_cases` widens what counts as gradable: with a stored test set
+    there is no need to scrape expected outputs out of the description, which
+    is the check most problems used to fail.
+    """
     # Imported here to avoid a circular import: the submission service needs
     # the Problem model, and this module needs its grading check.
     from app.services.submission_service import describe_grading
 
     out = ProblemOut.model_validate(problem)
-    out.grading = GradingSupport(**describe_grading(problem))
+    out.grading = GradingSupport(**describe_grading(problem, imported_cases=imported_cases))
     return out
 
 
@@ -43,7 +49,11 @@ PROBLEM_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 def _problem_cache_key(frontend_id: int) -> str:
-    return f"problem:out:{frontend_id}"
+    # v2: the cached value includes a gradability verdict, and importing a test
+    # set changes that verdict. Bumping the version retires entries written
+    # before the import rather than serving a stale "cannot grade this" for a
+    # problem that is now gradable.
+    return f"problem:out:v2:{frontend_id}"
 
 
 async def get_problem_out(db: AsyncSession, frontend_id: int) -> ProblemOut | None:
@@ -69,7 +79,7 @@ async def get_problem_out(db: AsyncSession, frontend_id: int) -> ProblemOut | No
     if problem is None:
         return None
 
-    out = problem_to_schema(problem)
+    out = problem_to_schema(problem, imported_cases=await count_cases(db, frontend_id))
     try:
         await redis_client.set(key, out.model_dump_json(), ex=PROBLEM_CACHE_TTL_SECONDS)
     except Exception:

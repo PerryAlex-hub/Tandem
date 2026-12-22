@@ -294,14 +294,47 @@ async def main():
         check("results carry input and expected", res["results"][0]["input"] and res["results"][0]["expected"] is not None, res["results"][0])
         check("submission_result broadcast", await A.wait("submission_result") is not None)
 
+        # Run-tests is the same grading over the same cases in the same order,
+        # stopped early. So it must agree with Submit on a correct solution and
+        # report honestly how much of the set it actually got through.
+        good = {"code":"class Solution:\n    def twoSum(self, nums, target):\n        seen={}\n"
+                       "        for i,n in enumerate(nums):\n            if target-n in seen: return [seen[target-n],i]\n"
+                       "            seen[n]=i"}
+        rt = (await c.post(f"{API}/rooms/{code}/run-tests", json=good)).json()
+        check("run-tests grades", rt["status"]=="graded" and rt["passed"] is True, rt["status"])
+        check("run-tests is labelled a run", rt["kind"]=="run", rt["kind"])
+        check("run-tests only samples", 0 < rt["cases_run"] <= rt["cases_available"],
+              f'{rt["cases_run"]} of {rt["cases_available"]}')
+        check("run-tests results match cases_run", len(rt["results"])==rt["cases_run"])
+        sub_full = (await c.post(f"{API}/rooms/{code}/submit", json=good)).json()
+        check("submit runs at least as many cases as run-tests",
+              sub_full["cases_run"] >= rt["cases_run"], f'{sub_full["cases_run"]} vs {rt["cases_run"]}')
+        check("submit is labelled a submit", sub_full["kind"]=="submit", sub_full["kind"])
+        check("run-tests prefix matches submit", 
+              [r["input"] for r in rt["results"]] == [r["input"] for r in sub_full["results"]][:rt["cases_run"]])
+
         res = (await c.post(f"{API}/rooms/{code}/submit", json={"code":"class Solution:\n    def twoSum(self, nums, target):\n        return [9,9]"})).json()
         check("wrong answer not passed", res["status"]=="graded" and res["passed"] is False)
 
+        # Correct, except it blows up whenever the first number is 3. Asserted
+        # by property rather than by index: Submit runs the imported case set
+        # where there is one, so neither how many cases there are nor what
+        # order they come in is something this test should know.
         crash = ("class Solution:\n    def twoSum(self, nums, target):\n"
-                 "        if nums[0]==3: raise ValueError('boom')\n        return [0,1]")
+                 "        if nums[0]==3: raise ValueError('boom')\n"
+                 "        seen={}\n"
+                 "        for i,n in enumerate(nums):\n"
+                 "            if target-n in seen: return [seen[target-n],i]\n"
+                 "            seen[n]=i")
         res = (await c.post(f"{API}/rooms/{code}/submit", json={"code": crash})).json()
-        check("crash isolated: case 1 still passes", res["results"][0]["passed"] is True, [x["passed"] for x in res["results"]])
-        check("crash reported on its own case", "boom" in (res["results"][1]["error"] or ""), res["results"][1]["error"])
+        triggered = [r for r in res["results"] if r["input"][0] and r["input"][0][0] == 3]
+        others = [r for r in res["results"] if not (r["input"][0] and r["input"][0][0] == 3)]
+        check("crash reported on every case that triggers it",
+              bool(triggered) and all("boom" in (r["error"] or "") for r in triggered),
+              f"{len(triggered)} triggering case(s)")
+        check("crash isolated: other cases still ran and passed",
+              bool(others) and any(r["passed"] for r in others),
+              f"{sum(1 for r in others if r['passed'])}/{len(others)} other cases passed")
 
         stray = ("class Solution:\n    def twoSum(self, nums, target):\n        print('debug', nums)\n        seen={}\n"
                  "        for i,n in enumerate(nums):\n            if target-n in seen: return [seen[target-n],i]\n"

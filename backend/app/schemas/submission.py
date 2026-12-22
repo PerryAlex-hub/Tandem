@@ -54,3 +54,13 @@ class SubmissionResult(BaseModel):
     stdout: str | None = None
     stderr: str | None = None
     detail: str | None = None
+
+    # Which button produced this. Both grade the same way against the same
+    # cases in the same order; they differ only in how many are run, so the
+    # UI needs telling which it is looking at.
+    kind: Literal["run", "submit"] = "submit"
+
+    # How many cases ran, and how many exist. Run shows "3 of 80", which is
+    # the honest thing to say: passing it is encouraging, not a verdict.
+    cases_run: int = 0
+    cases_available: int = 0

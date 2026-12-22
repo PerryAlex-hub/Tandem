@@ -29,6 +29,23 @@ def _split_params(params: str) -> list[str]:
     return parts
 
 
+def _param_name(param: str) -> str:
+    """The bare name out of `nums: List[int] = None`."""
+    return param.split(":", 1)[0].split("=", 1)[0].strip()
+
+
+def parse_parameters(starter_code: str) -> tuple[str, list[str]]:
+    """Find the method to call and the names of its arguments, in order.
+
+    The names matter when test cases arrive as `n = 7, queries = [[0,5]]`
+    rather than as a positional list, which is how LeetCode writes them in a
+    problem statement and how the imported test sets are keyed. Without the
+    order from the signature there is no way to turn those back into a call.
+    """
+    method_name, params = _find_method(starter_code)
+    return method_name, [_param_name(p) for p in params]
+
+
 def parse_signature(starter_code: str) -> tuple[str, int]:
     """Find the method to call and how many arguments it takes.
 
@@ -36,6 +53,12 @@ def parse_signature(starter_code: str) -> tuple[str, int]:
     code is not the single-method shape the harness can drive, which is the
     case for design problems that expect a class to be implemented.
     """
+    method_name, params = _find_method(starter_code)
+    return method_name, len(params)
+
+
+def _find_method(starter_code: str) -> tuple[str, list[str]]:
+    """The single gradable method's name and raw parameter list."""
     matches = re.findall(r"def\s+(\w+)\s*\(\s*self\s*(?:,\s*(.*?))?\)\s*(?:->.*?)?:", starter_code,
                          flags=re.DOTALL)
 
@@ -53,4 +76,4 @@ def parse_signature(starter_code: str) -> tuple[str, int]:
 
     method_name, params_str = methods[0]
     params = _split_params(params_str) if params_str and params_str.strip() else []
-    return method_name, len(params)
+    return method_name, params

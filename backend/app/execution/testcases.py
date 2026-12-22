@@ -41,6 +41,15 @@ def _unescape(value: str) -> str:
     return value
 
 
+def parse_value(value: str):
+    """Public name for the lenient literal parser, used by the importer.
+
+    Kept as an alias rather than a rename so the many private call sites in
+    this module stay as they read today.
+    """
+    return _safe_literal_eval(value)
+
+
 def _safe_literal_eval(value: str):
     """Parse a value written in either Python or JSON notation.
 

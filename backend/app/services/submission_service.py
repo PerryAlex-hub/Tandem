@@ -63,8 +63,21 @@ def starter_code(problem: Problem, language: str = GRADING_SNIPPET_SLUG) -> str:
     return ""
 
 
-def describe_grading(problem: Problem) -> dict:
-    """Can this problem be auto-graded? Checked before running anything."""
+def describe_grading(problem: Problem, imported_cases: int = 0) -> dict:
+    """Can this problem be auto-graded? Checked before running anything.
+
+    `imported_cases` is how many cases app/scripts/import_test_cases.py has
+    stored for this problem. When there are any, the checks below that exist
+    only to protect the scraping of worked examples are skipped: an imported
+    case carries its own expected value, so there is no prose to misread and
+    no mismatch between input and output counts to guard against. That alone
+    makes a good number of problems gradable that were not before.
+
+    The structural checks still apply either way. They are about the shape of
+    the problem, not the source of its cases: a design problem cannot be driven
+    by one method call, and a tree or linked-list input is a serialised format
+    the harness still cannot rebuild, whoever supplies it.
+    """
     snippet = _python_snippet(problem)
     if snippet is None:
         return {"supported": False, "reason": "This problem has no Python starter code."}
@@ -99,6 +112,9 @@ def describe_grading(problem: Problem) -> dict:
                       f"serialised format Tandem cannot rebuild yet.",
         }
 
+    if imported_cases:
+        return {"supported": True, "reason": None}
+
     try:
         test_cases = parse_example_testcases(problem.example_testcases, param_count)
     except TestCaseError as exc:
@@ -118,8 +134,26 @@ def describe_grading(problem: Problem) -> dict:
     return {"supported": True, "reason": None}
 
 
-async def run_submission(problem: Problem, submitted_code: str) -> dict:
-    support = describe_grading(problem)
+# How many cases Run checks. Run is the quick "am I on the right track"
+# button, so it uses the first few and returns in a second or two; Submit is
+# the real verdict and runs everything.
+RUN_SAMPLE_SIZE = 3
+
+
+async def run_submission(
+    problem: Problem,
+    submitted_code: str,
+    imported_cases: list[dict] | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Grade a submission, against the imported case set when one exists.
+
+    Falls back to the problem's worked examples otherwise, which is two or
+    three inputs and a much weaker check -- an off-by-one the examples happen
+    not to exercise passes. Both paths produce the same result shape, so the
+    caller and the frontend cannot tell which ran.
+    """
+    support = describe_grading(problem, imported_cases=len(imported_cases or []))
     if not support["supported"]:
         return {
             "status": "unsupported",
@@ -130,8 +164,24 @@ async def run_submission(problem: Problem, submitted_code: str) -> dict:
 
     snippet = _python_snippet(problem)
     method_name, param_count = parse_signature(snippet["code"])
-    test_cases = parse_example_testcases(problem.example_testcases, param_count)
-    expected_outputs = parse_example_outputs(problem.description_html)
+
+    if imported_cases:
+        # Already positional and in signature order: the importer did that
+        # once, so grading does no parsing and cannot fail at it.
+        test_cases = [case["args"] for case in imported_cases]
+        expected_outputs = [case["expected"] for case in imported_cases]
+    else:
+        test_cases = parse_example_testcases(problem.example_testcases, param_count)
+        expected_outputs = parse_example_outputs(problem.description_html)
+
+    if limit is not None:
+        # Truncated after selection rather than before, so Run checks the same
+        # cases Submit will, in the same order. A Run that passed and a Submit
+        # that failed then differ in how far they got, not in what they ran.
+        test_cases = test_cases[:limit]
+        expected_outputs = expected_outputs[:limit]
+
+    total_available = len(imported_cases) if imported_cases else None
 
     harness_source = build_harness(submitted_code, method_name, test_cases)
 
@@ -202,6 +252,8 @@ async def run_submission(problem: Problem, submitted_code: str) -> dict:
         "stdout": user_output,
         "stderr": stderr,
         "detail": None if exit_code == 0 else (stderr.strip() or None),
+        "cases_run": len(results),
+        "cases_available": total_available if total_available is not None else len(results),
     }
 
 
