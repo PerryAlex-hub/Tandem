@@ -16,7 +16,7 @@ from app.schemas.problem import ProblemOut
 from app.schemas.room import RoomDetail, RoomOut, SetProblemRequest
 from app.schemas.submission import RunRequest, RunResult, SubmissionResult, SubmitRequest
 from app.services.participant_service import create_participant, list_participants
-from app.services.piston_service import ExecutionError, UnsupportedLanguage, execute_code
+from app.services.runners import ExecutionError, UnsupportedLanguage, execute_code
 from app.services.problem_service import get_problem, get_problem_out, problem_to_schema
 from app.core.document_manager import ROOT_NAME as DOCUMENT_ROOT, document_manager
 from app.services.room_service import create_room, get_room_by_code, set_current_problem

@@ -11,7 +11,7 @@ from pycrdt import Doc, Text
 
 API = "http://127.0.0.1:8000"
 WS = "ws://127.0.0.1:8000"
-ok = fail = 0
+ok = fail = skipped = 0
 failures = []
 
 def check(label, cond, extra=""):
@@ -20,6 +20,15 @@ def check(label, cond, extra=""):
         ok += 1; print(f"  PASS  {label}" + (f"  [{extra}]" if extra else ""))
     else:
         fail += 1; failures.append(label); print(f"  FAIL  {label}  [{extra}]")
+
+def skip(label, why):
+    """A case that cannot arise against this stack.
+
+    Not a pass: nothing was proved. Counted separately so the summary stays
+    honest about what actually ran.
+    """
+    global skipped
+    skipped += 1; print(f"  SKIP  {label}  [{why}]")
 
 
 class Sock:
@@ -257,7 +266,20 @@ async def main():
         check("stderr and exit code surfaced", "oops" in r.json()["stderr"] and r.json()["exit_code"]==3, (r.json()["stderr"][:20], r.json()["exit_code"]))
         check("alias python3 works", (await c.post(f"{API}/rooms/{code}/run", json={"code":"print(1)","language":"python3"})).status_code==200)
         check("unsupported language 400", (await c.post(f"{API}/rooms/{code}/run", json={"code":"x","language":"brainfuck"})).status_code==400)
-        check("uninstalled language 400", (await c.post(f"{API}/rooms/{code}/run", json={"code":"x","language":"rust"})).status_code==400)
+        # A language Tandem offers but this runner does not have should be a
+        # clean 400, not a confusing failure. Which language that is depends on
+        # the backend: a Piston container only has what was installed into it,
+        # while Paiza's hosted runner has every language Tandem offers, so
+        # there is nothing to test and the case is skipped rather than faked.
+        offered = {"python","javascript","typescript","java","c","c++","csharp",
+                   "go","rust","ruby","kotlin","php","swift"}
+        installed = set((await c.get(f"{API}/languages")).json()["languages"])
+        absent = sorted(offered - installed)
+        if absent:
+            r = await c.post(f"{API}/rooms/{code}/run", json={"code":"x","language":absent[0]})
+            check("uninstalled language 400", r.status_code==400, f"{absent[0]} -> {r.status_code}")
+        else:
+            skip("uninstalled language 400", "this runner has every language Tandem offers")
         check("empty code 422", (await c.post(f"{API}/rooms/{code}/run", json={"code":""})).status_code==422)
         r = await c.post(f"{API}/rooms/{code}/run", json={"code":"while True: pass"})
         check("infinite loop times out", r.status_code==200 and r.json()["timed_out"] is True, (r.json()["exit_code"], r.json()["signal"]))
@@ -327,7 +349,7 @@ async def main():
         check("health ok", h["status"]=="ok", h["checks"])
         check("languages lists python", "python" in (await c.get(f"{API}/languages")).json()["languages"])
 
-    print(f"\n{'='*62}\n  {ok} passed, {fail} failed")
+    print(f"\n{'='*62}\n  {ok} passed, {fail} failed" + (f", {skipped} skipped" if skipped else ""))
     if failures:
         for f in failures: print(f"    - {f}")
     print('='*62)

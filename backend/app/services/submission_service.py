@@ -25,7 +25,7 @@ from app.execution.harness import RESULT_PREFIX, build_harness
 from app.execution.signature import SignatureError, parse_signature
 from app.execution.testcases import TestCaseError, parse_example_outputs, parse_example_testcases
 from app.models.problem import Problem
-from app.services.piston_service import ExecutionError, execute_code
+from app.services.runners import ExecutionError, execute_code
 
 logger = logging.getLogger(__name__)
 

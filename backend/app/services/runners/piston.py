@@ -1,14 +1,18 @@
-"""Sandboxed code execution via Piston.
+"""Execution through Piston.
 
-Piston is the container from docker-compose.yml. It runs untrusted code in an
-isolated jail with a wall-clock limit, which is why submitted code never
-touches this process.
+Piston runs untrusted code in a jail with a wall-clock limit, which is why
+submitted code never touches this process. It is the strongest backend Tandem
+has -- real resource limits, a timeout we choose, every language installed --
+but it must be self-hosted: it needs a privileged container, which no free
+platform grants, and the public instance at emkc.org has been key-only since
+February 2026.
 
-Language versions are not hardcoded. Which runtimes a Piston instance has
-depends on what was installed into it, so we ask it once on first use and cache
-the answer. That way the backend keeps working when the Piston image changes
-under it, and a language the instance does not have produces a clear error
-instead of a confusing 400 from Piston.
+So this is the backend for local development, where docker-compose provides it,
+and for any deployment with a box of its own. See runners/paiza.py for the
+hosted alternative, and runners/__init__.py for how one is chosen.
+
+Language versions are not hardcoded: which runtimes an instance has depends on
+what was installed into it, so we ask once and cache the answer.
 """
 
 import asyncio
@@ -17,59 +21,17 @@ import logging
 import httpx
 
 from app.core.config import settings
+from app.services.runners.base import (
+    SUPPORTED_LANGUAGES,
+    ExecutionError,
+    UnsupportedLanguage,
+    normalise_language,
+)
 
 logger = logging.getLogger(__name__)
 
-
-class ExecutionError(Exception):
-    """Raised when code could not be run at all (as opposed to running and failing)."""
-
-
-class UnsupportedLanguage(ExecutionError):
-    """Raised when the Piston instance has no runtime for the requested language."""
-
-
-# The languages the frontend offers, mapped to the filename Piston should use.
-# Some runtimes care about the name: Java insists the public class and the file
-# agree, so the starter code for Java must declare `public class Main`.
-SUPPORTED_LANGUAGES: dict[str, str] = {
-    "python": "main.py",
-    "javascript": "main.js",
-    "typescript": "main.ts",
-    "java": "Main.java",
-    "c": "main.c",
-    "c++": "main.cpp",
-    "csharp": "main.cs",
-    "go": "main.go",
-    "rust": "main.rs",
-    "ruby": "main.rb",
-    "kotlin": "Main.kt",
-    "php": "main.php",
-    "swift": "main.swift",
-}
-
-# What the frontend (and LeetCode) may call a language, mapped to the Piston name.
-LANGUAGE_ALIASES: dict[str, str] = {
-    "py": "python",
-    "python3": "python",
-    "node": "javascript",
-    "js": "javascript",
-    "ts": "typescript",
-    "cpp": "c++",
-    "cs": "csharp",
-    "c#": "csharp",
-    "golang": "go",
-    "rb": "ruby",
-    "kt": "kotlin",
-}
-
 _runtime_cache: dict[str, str] | None = None
 _runtime_lock = asyncio.Lock()
-
-
-def normalise_language(language: str) -> str:
-    key = (language or "").strip().lower()
-    return LANGUAGE_ALIASES.get(key, key)
 
 
 async def _fetch_runtimes() -> dict[str, str]:
@@ -129,7 +91,7 @@ async def execute_code(source: str, language: str = "python", stdin: str = "") -
     if version is None:
         raise UnsupportedLanguage(
             f"The code runner has no {language!r} runtime installed. "
-            f"Install it with: docker compose exec piston /piston/packages/..."
+            f"Install it with: python -m app.scripts.install_runtimes {language}"
         )
 
     payload = {

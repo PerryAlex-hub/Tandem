@@ -10,7 +10,7 @@ from app.api.routes import problems, rooms, ws
 from app.core.config import settings
 from app.core.redis_client import redis_client
 from app.core.snapshot_flush import flush_loop, flush_once
-from app.services.piston_service import available_languages
+from app.services.runners import available_languages, backend_name
 
 logging.basicConfig(
     level=logging.INFO,
@@ -75,10 +75,16 @@ async def catch_unhandled_errors(request: Request, call_next):
 # Added last, so it is the outermost middleware and therefore wraps the error
 # handler above — every response, including a 500, carries CORS headers.
 # Without this a browser frontend cannot call the API at all.
+# allow_credentials is deliberately False, which is what makes the default
+# wildcard origin usable: a browser refuses a response that allows any origin
+# *and* credentials, so permitting both would silently block every request it
+# was meant to allow. Nothing here needs credentials -- no cookies, no
+# Authorization header -- so turning them off costs nothing and buys an API
+# that any frontend origin can call. See cors_origin_list in core/config.py.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -108,11 +114,14 @@ async def health():
     except Exception as exc:
         checks["redis"] = {"ok": False, "detail": str(exc)}
 
+    # Reported under "piston" for the frontend's sake, which has read that key
+    # since before there was a choice of runner. The backend actually in use is
+    # named alongside it rather than in the key.
     try:
         languages = await available_languages()
-        checks["piston"] = {"ok": True, "languages": languages}
+        checks["piston"] = {"ok": True, "backend": backend_name(), "languages": languages}
     except Exception as exc:
-        checks["piston"] = {"ok": False, "detail": str(exc)}
+        checks["piston"] = {"ok": False, "backend": backend_name(), "detail": str(exc)}
 
     return {"status": "ok" if all(c["ok"] for c in checks.values()) else "degraded",
             "checks": checks}
