@@ -8,6 +8,10 @@
 #                 snapshots with it. Neon's free tier has no such clock, and
 #                 app/db/session.py is already tuned for it.
 #
+#   Key Value  -> an instance you point REDIS_URL at. Render permits one free
+#                 Key Value per workspace, so creating one here fails in any
+#                 workspace that already has one. See REDIS_URL below.
+#
 #   Execution  -> Paiza.IO, a hosted runner that needs no account and no card.
 #                 Piston would be stronger, but it jails code with a privileged
 #                 container, which Render grants on no plan, and the public
@@ -51,11 +55,17 @@ services:
       - key: SECRET_KEY
         generateValue: true
 
+      # The Internal URL of a Key Value instance, redis://... . Set in the
+      # dashboard rather than created here: Render allows one free Key Value
+      # instance per workspace, so a blueprint that made its own would be
+      # refused outright in any workspace that already has one.
+      #
+      # Sharing an instance with another app is fine. Every key and channel
+      # Tandem uses is namespaced -- room:{code}:names, room:{code}:conns,
+      # room:{code}:broadcast, doc:{type}:{code}, problem:out:{id} -- so
+      # nothing collides. What is shared is the 25 MB.
       - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: tandem-kv
-          property: connectionString
+        sync: false
 
       # Which runner executes Run and Submit.
       #
@@ -102,19 +112,3 @@ services:
       # new problems, run that script again rather than deploying this.
       - key: LEETCODE_API_BASE
         value: http://127.0.0.1:3001
-
-  # Presence, the hot CRDT cache and the pub/sub fan-out between sockets.
-  - type: keyvalue
-    name: tandem-kv
-    plan: free
-    region: oregon
-    # Empty list = reachable only from inside Render's private network, which
-    # is where the API talks to it. Required by the spec; do not widen it.
-    ipAllowList: []
-    # The free plan is 25 MB and keeps nothing on disk. Under noeviction a full
-    # instance makes *writes* fail, which surfaces as an exception mid-join;
-    # under LRU it drops the coldest key instead, and every kind of key here
-    # survives that. Presence rebuilds as people reconnect, and a dropped CRDT
-    # cache entry falls back to the Postgres snapshot that snapshot_flush.py
-    # writes every 30 seconds. Losing the oldest room is the better failure.
-    maxmemoryPolicy: allkeys-lru
