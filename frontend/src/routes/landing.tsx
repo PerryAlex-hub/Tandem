@@ -37,7 +37,12 @@ export function LandingPage() {
      landing page that nobody owns is a number that quietly goes stale. */
   const catalogue = useQuery({
     queryKey: ["problem-count"],
-    queryFn: () => api.countProblems({}),
+    queryFn: async () => {
+      // Two catalogues, one number: interview problems and contest problems
+      // are both pickable from the same place, so both are counted here.
+      const [interview, contest] = await Promise.all([api.countProblems({}), api.countContests({})]);
+      return { total: interview.total + contest.total };
+    },
     staleTime: 60 * 60 * 1000,
     retry: false,
   });

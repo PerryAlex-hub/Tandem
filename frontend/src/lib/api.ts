@@ -1,5 +1,7 @@
 import type {
   CatalogEntry,
+  ContestEntry,
+  ContestProblem,
   Difficulty,
   HealthReport,
   JoinResponse,
@@ -102,6 +104,9 @@ export const api = {
   setProblem: (code: string, frontendId: number) =>
     request<Problem>(`/rooms/${encodeURIComponent(code)}/problem`, json({ frontend_id: frontendId })),
 
+  setContestProblem: (code: string, slug: string) =>
+    request<ContestProblem>(`/rooms/${encodeURIComponent(code)}/contest-problem`, json({ slug })),
+
   run: (code: string, body: { code: string; language: string; stdin: string }) =>
     request<RunResult>(`/rooms/${encodeURIComponent(code)}/run`, json(body)),
 
@@ -136,4 +141,40 @@ export const api = {
 
   randomProblem: (difficulty?: Difficulty) =>
     request<Problem>(`/problems/random${difficulty ? `?difficulty=${difficulty}` : ""}`),
+
+  /* ── Contest problems ──────────────────────────────────────────────────
+     A separate catalogue, searched on a numeric rating rather than an
+     Easy/Medium/Hard band, so it gets its own calls rather than more
+     optional arguments on the ones above. */
+
+  searchContests: (params: {
+    q?: string;
+    minRating?: number;
+    maxRating?: number;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.minRating != null) qs.set("min_rating", String(params.minRating));
+    if (params.maxRating != null) qs.set("max_rating", String(params.maxRating));
+    qs.set("limit", String(params.limit ?? 30));
+    qs.set("offset", String(params.offset ?? 0));
+    return request<ContestEntry[]>(`/contests/search?${qs}`);
+  },
+
+  countContests: (params: { q?: string; minRating?: number; maxRating?: number }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.minRating != null) qs.set("min_rating", String(params.minRating));
+    if (params.maxRating != null) qs.set("max_rating", String(params.maxRating));
+    return request<{ total: number }>(`/contests/count?${qs}`);
+  },
+
+  randomContest: (params: { minRating?: number; maxRating?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.minRating != null) qs.set("min_rating", String(params.minRating));
+    if (params.maxRating != null) qs.set("max_rating", String(params.maxRating));
+    return request<ContestProblem>(`/contests/random?${qs}`);
+  },
 };

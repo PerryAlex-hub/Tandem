@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { WS_BASE } from "./api";
 import { VoiceMesh, type VoiceState } from "./voice";
-import { CLOSE_REASON, type ClientFrame, type Problem, type PresenceEntry, type RunResult, type ServerFrame, type SubmissionResult } from "./types";
+import { CLOSE_REASON, type ClientFrame, type ContestProblem, type Problem, type PresenceEntry, type RunResult, type ServerFrame, type SubmissionResult } from "./types";
 
 /* ──────────────────────────────────────────────────────────────────────────
    The room connection.
@@ -50,6 +50,7 @@ export interface RoomSocketEvents {
   cursors: Map<string, RemoteCursor>;
   chat: ChatMessage[];
   problem: Problem;
+  contestProblem: ContestProblem;
   language: string;
   voice: VoiceState;
   run: RunResult;
@@ -336,6 +337,10 @@ export class RoomSocket {
 
       case "set_problem":
         this.emit("problem", frame.payload);
+        break;
+
+      case "set_contest_problem":
+        this.emit("contestProblem", frame.payload);
         break;
 
       case "set_language":

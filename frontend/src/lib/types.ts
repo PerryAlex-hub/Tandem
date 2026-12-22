@@ -34,6 +34,34 @@ export interface Problem {
   grading: GradingSupport | null;
 }
 
+/* A competitive-programming problem: a whole program reading stdin, rather
+   than a method to fill in. Deliberately not merged with Problem — they share
+   almost no fields, and one type with everything optional would mean the UI
+   guessing which half it was handed. */
+export interface ContestProblem {
+  slug: string;
+  title: string;
+  source: string;
+  rating: number | null;
+  tags: string[];
+  statement: string;
+  sample_input: string;
+  sample_output: string;
+  time_limit_ms: number | null;
+  starter_code: string;
+  case_count: number;
+  grading: GradingSupport | null;
+}
+
+/** One row in the picker. No statement: the list would be megabytes. */
+export interface ContestEntry {
+  slug: string;
+  title: string;
+  source: string;
+  rating: number | null;
+  tags: string[];
+}
+
 export interface CatalogEntry {
   frontend_id: number;
   title_slug: string;
@@ -65,12 +93,15 @@ export interface RoomSummary {
   code: string;
   created_at: string;
   current_problem_id: number | null;
+  /** Set when the room is on a contest problem instead. Never both. */
+  current_contest_slug: string | null;
   /** The language the whole room is working in. */
   current_language: string;
 }
 
 export interface RoomDetail extends RoomSummary {
   current_problem: Problem | null;
+  current_contest: ContestProblem | null;
   participants: Participant[];
   online: PresenceEntry[];
 }
@@ -85,7 +116,8 @@ export interface RunResult {
 }
 
 export interface TestCaseResult {
-  input: unknown[];
+  /** An argument list for interview problems, stdin text for contest ones. */
+  input: unknown;
   expected: unknown;
   actual: unknown;
   passed: boolean;
@@ -138,6 +170,7 @@ export type ServerFrame =
     }
   | { type: "chat"; payload: { participant_id: string; display_name: string; text: string } }
   | { type: "set_problem"; payload: Problem }
+  | { type: "set_contest_problem"; payload: ContestProblem }
   | { type: "run_result"; payload: RunResult }
   | { type: "submission_result"; payload: SubmissionResult }
   | { type: "set_language"; payload: { language: string } }

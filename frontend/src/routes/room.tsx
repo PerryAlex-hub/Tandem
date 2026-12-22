@@ -6,7 +6,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../lib/api";
 import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from "../lib/session";
 import { useRoomSocket } from "../hooks/useRoomSocket";
-import { starterFor } from "../lib/languages";
+import { extensionFor, languageLabel, starterFor } from "../lib/languages";
 import type { Problem } from "../lib/types";
 import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
 import { Split } from "../components/ui/Split";
@@ -23,7 +23,7 @@ import { TopBar } from "../components/shell/TopBar";
 import { StatusBar } from "../components/shell/StatusBar";
 import { Wordmark } from "../components/shell/Wordmark";
 import { ProblemPane } from "../components/problem/ProblemPane";
-import { ProblemPicker } from "../components/problem/ProblemPicker";
+import { ProblemPicker, type Picked } from "../components/problem/ProblemPicker";
 import { CodeEditor } from "../components/workspace/CodeEditor";
 import { RunOutput, SubmissionOutput } from "../components/workspace/ConsolePane";
 import { Whiteboard } from "../components/board/Whiteboard";
@@ -216,6 +216,8 @@ function RoomWorkspace({
     chat,
     problem,
     setProblem,
+    contestProblem,
+    setContestProblem,
     lastRun,
     setLastRun,
     lastSubmission,
@@ -280,6 +282,14 @@ function RoomWorkspace({
     }
   }, [roomQuery.data, problem, setProblem]);
 
+  /* A room is on one or the other, never both, so the contest snapshot is
+     adopted the same way. */
+  useEffect(() => {
+    if (roomQuery.data?.current_contest && !contestProblem) {
+      setContestProblem(roomQuery.data.current_contest);
+    }
+  }, [roomQuery.data, contestProblem, setContestProblem]);
+
   /* Same reasoning as the problem above: someone may have switched the room
      to Java before we connected, and the socket only carries changes from
      here on, so the current value comes from the REST snapshot. */
@@ -324,7 +334,9 @@ function RoomWorkspace({
     (next: string) => {
       if (next === language) return;
       const current = socket?.editorText.toString() ?? "";
-      const starter = problem ? starterFor(problem, language) : "";
+      const starter = problem
+        ? starterFor(problem, language)
+        : (contestProblem?.starter_code ?? "");
       const hasWork = current.trim().length > 0 && current.trim() !== starter.trim();
       if (hasWork && !window.confirm(
         `Switch the room to ${next}? This replaces the editor with ${next} starter code, ` +
@@ -334,7 +346,7 @@ function RoomWorkspace({
       }
       changeLanguage.mutate(next);
     },
-    [language, problem, socket, changeLanguage],
+    [language, problem, contestProblem, socket, changeLanguage],
   );
 
   /* Run: the same cases Submit uses, stopped after the first few. */
@@ -363,32 +375,38 @@ function RoomWorkspace({
     [socket],
   );
 
+  /* The picker already told the backend, which broadcasts to the room, and it
+     hands back the problem the backend returned -- so the person who chose
+     does not wait on their own broadcast coming back. */
   const onChosen = useCallback(
-    async (frontendId: number) => {
-      // The picker already told the backend, which broadcasts set_problem to
-      // the room. Fetch it here too so the person who chose does not wait on
-      // the round trip.
-      try {
-        const next = await api.getProblem(frontendId);
-        setProblem(next);
-        setLastSubmission(null);
-        setLastRun(null);
-      } catch {
-        /* the broadcast will deliver it */
+    (picked: Picked) => {
+      if (picked.kind === "leetcode") {
+        setProblem(picked.problem);
+        setContestProblem(null);
+      } else {
+        setContestProblem(picked.problem);
+        setProblem(null);
       }
+      setLastSubmission(null);
+      setLastRun(null);
     },
-    [setProblem, setLastSubmission, setLastRun],
+    [setProblem, setContestProblem, setLastSubmission, setLastRun],
   );
 
-  /* Grading generates a Python harness, so it can only check Python. In any
-     other language Submit would run the user's Java through a Python driver
-     and report a syntax error, which blames the code rather than the feature.
-     Better to disable it and say which language it needs. */
-  const gradingLanguage = language === "python";
-  const gradable = (problem?.grading?.supported ?? true) && gradingLanguage;
-  const notGradableReason = !gradingLanguage
-    ? `Submit grades Python only. The room is in ${language} — use Run to execute it.`
-    : (problem?.grading?.reason ?? null);
+  /* Is the room on anything gradable at all? */
+  const hasTask = Boolean(problem || contestProblem);
+
+  /* Contest problems are graded by feeding stdin to the program and comparing
+     stdout, which every language does. LeetCode problems are graded through a
+     generated Python harness, so in any other language Submit would run the
+     user's Java through a Python driver and report a syntax error -- blaming
+     the code rather than the feature. Better to disable it and say so. */
+  const wrongLanguage = Boolean(problem) && language !== "python";
+  const grading = contestProblem?.grading ?? problem?.grading ?? null;
+  const gradable = hasTask && (grading?.supported ?? true) && !wrongLanguage;
+  const notGradableReason = wrongLanguage
+    ? `Submit grades Python only for interview problems. The room is in ${languageLabel(language)} — use Run, or pick a Codeforces problem.`
+    : (grading?.reason ?? null);
 
   /* Keyboard shortcuts: the ones a coding tool is expected to have. */
   useEffect(() => {
@@ -397,7 +415,7 @@ function RoomWorkspace({
       if (mod && event.key === "Enter") {
         event.preventDefault();
         if (event.shiftKey) submit.mutate();
-        else if (gradable && problem) runTests.mutate();
+        else if (gradable) runTests.mutate();
         else run.mutate();
       } else if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -414,7 +432,7 @@ function RoomWorkspace({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [run, runTests, submit, togglePane, gradable, problem]);
+  }, [run, runTests, submit, togglePane, gradable]);
 
   const offline = state !== "live";
   const availableLanguages = useMemo(() => {
@@ -500,7 +518,11 @@ function RoomWorkspace({
                 actions={<SoloButton pane="problem" hidden={hidden} onSolo={soloPane} />}
               >
                 <div className="room__problemscroll scroll-y">
-                  <ProblemPane problem={problem} onPick={() => setPickerOpen(true)} />
+                  <ProblemPane
+                    problem={problem}
+                    contest={contestProblem}
+                    onPick={() => setPickerOpen(true)}
+                  />
                 </div>
               </Panel>
             }
@@ -525,7 +547,12 @@ function RoomWorkspace({
                         title={
                           <>
                             <Label>Editor</Label>
-                            {problem && <span className="room__editorfile truncate">{problem.title_slug}.py</span>}
+                            {(problem || contestProblem) && (
+                              <span className="room__editorfile truncate">
+                                {problem ? problem.title_slug : contestProblem!.slug}.
+                                {extensionFor(language)}
+                              </span>
+                            )}
                           </>
                         }
                         actions={
@@ -544,11 +571,11 @@ function RoomWorkspace({
                                 input is the only thing that makes sense. */}
                             <Button
                               size="sm"
-                              onClick={() => (gradable && problem ? runTests.mutate() : run.mutate())}
+                              onClick={() => (gradable ? runTests.mutate() : run.mutate())}
                               loading={run.isPending || runTests.isPending}
                               disabled={offline || run.isPending || runTests.isPending}
                               title={
-                                gradable && problem
+                                gradable
                                   ? `Run the first ${RUN_SAMPLE} test cases (Ctrl/Cmd + Enter)`
                                   : "Run your code with your own input (Ctrl/Cmd + Enter)"
                               }
@@ -561,9 +588,9 @@ function RoomWorkspace({
                               variant="primary"
                               onClick={() => submit.mutate()}
                               loading={submit.isPending}
-                              disabled={offline || submit.isPending || !problem || !gradable}
+                              disabled={offline || submit.isPending || !gradable}
                               title={
-                                !problem
+                                !hasTask
                                   ? "Pick a problem first"
                                   : !gradable
                                     ? (notGradableReason ?? "Not auto-gradable")
@@ -624,7 +651,7 @@ function RoomWorkspace({
                               pending={submit.isPending}
                               grading={
                                 gradable
-                                  ? problem?.grading
+                                  ? grading
                                   : { supported: false, reason: notGradableReason ?? "Not auto-gradable" }
                               }
                               onRunInstead={() => {
@@ -676,8 +703,8 @@ function RoomWorkspace({
         onLanguage={onLanguage}
         cursor={caret}
         participants={presence.length}
-        grading={problem?.grading}
-        problemTitle={problem?.title ?? null}
+        grading={grading}
+        problemTitle={problem?.title ?? contestProblem?.title ?? null}
       />
 
       {/* Transient notices stack above the status bar and fade on their own. */}

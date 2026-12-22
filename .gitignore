@@ -17,6 +17,8 @@ env/
 # Node / frontend
 node_modules/
 .next/
+# Rewritten by every `next dev`, so it is noise rather than a document.
+frontend/AGENTS.md
 out/
 dist/
 .vite/

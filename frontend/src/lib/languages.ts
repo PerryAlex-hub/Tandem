@@ -48,3 +48,26 @@ export function languageLabel(language: string): string {
   };
   return special[language] ?? language.charAt(0).toUpperCase() + language.slice(1);
 }
+
+/* What the editor's filename tab shows. Cosmetic -- nothing is written to
+   disk -- but ".py" on a room running Go was simply wrong. */
+const EXTENSIONS: Record<string, string> = {
+  python: "py",
+  javascript: "js",
+  typescript: "ts",
+  java: "java",
+  c: "c",
+  "c++": "cpp",
+  csharp: "cs",
+  go: "go",
+  rust: "rs",
+  ruby: "rb",
+  kotlin: "kt",
+  php: "php",
+  swift: "swift",
+};
+
+/** The file extension a language's source usually carries. */
+export function extensionFor(language: string): string {
+  return EXTENSIONS[language] ?? "txt";
+}

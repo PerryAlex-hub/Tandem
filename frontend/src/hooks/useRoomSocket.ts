@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { RoomSocket, type ChatMessage, type ConnectionState, type RemoteCursor } from "../lib/room-socket";
-import type { Problem, PresenceEntry, RunResult, SubmissionResult } from "../lib/types";
+import type { ContestProblem, Problem, PresenceEntry, RunResult, SubmissionResult } from "../lib/types";
 import type { VoiceState } from "../lib/voice";
 
 export interface Notice {
@@ -25,6 +25,11 @@ export function useRoomSocket(roomCode: string, token: string | null) {
   const [cursors, setCursors] = useState<Map<string, RemoteCursor>>(new Map());
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [problem, setProblem] = useState<Problem | null>(null);
+
+  /* The room is on one problem of one of two kinds, so setting either has to
+     clear the other. Keeping both in state and rendering whichever is set
+     would leave a stale statement on screen after a switch. */
+  const [contestProblem, setContestProblem] = useState<ContestProblem | null>(null);
 
   /* The room's language, not this tab's. There is one shared document, so if
      two people could hold different languages one of them would be reading
@@ -71,7 +76,14 @@ export function useRoomSocket(roomCode: string, token: string | null) {
       instance.on("presence", setPresence),
       instance.on("cursors", setCursors),
       instance.on("chat", setChat),
-      instance.on("problem", setProblem),
+      instance.on("problem", (p) => {
+        setProblem(p);
+        setContestProblem(null);
+      }),
+      instance.on("contestProblem", (p) => {
+        setContestProblem(p);
+        setProblem(null);
+      }),
       instance.on("language", setLanguage),
       instance.on("run", (result) => setLastRun(result)),
       instance.on("submission", (result) => setLastSubmission(result)),
@@ -117,6 +129,8 @@ export function useRoomSocket(roomCode: string, token: string | null) {
     chat,
     problem,
     setProblem,
+    contestProblem,
+    setContestProblem,
     lastRun,
     setLastRun,
     lastSubmission,

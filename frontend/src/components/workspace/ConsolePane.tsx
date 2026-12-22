@@ -8,8 +8,26 @@ import "./ConsolePane.css";
 function formatValue(value: unknown): string {
   if (value === undefined) return "—";
   if (value === null) return "null";
-  if (typeof value === "string") return JSON.stringify(value);
-  return JSON.stringify(value);
+  /* Quoting a one-line string earns its keep: it tells "12" from 12. Quoting a
+     multi-line one does not -- that is stdout, and it should read as stdout. */
+  if (typeof value === "string" && value.includes("\n")) return trim(value.replace(/\s+$/, ""));
+  return trim(JSON.stringify(value));
+}
+
+/** Test data runs to kilobytes; the console is a few lines tall. */
+const MAX_SHOWN = 600;
+
+function trim(text: string): string {
+  return text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}… (${text.length} chars)` : text;
+}
+
+/* Interview problems call a function, so the input is its argument list.
+   Contest problems are whole programs, so the input is the stdin they are
+   handed. Both arrive in the same field. */
+function formatInput(input: unknown): string {
+  if (Array.isArray(input)) return input.map(formatValue).join(", ");
+  if (typeof input === "string") return trim(input.replace(/\s+$/, ""));
+  return formatValue(input);
 }
 
 /* ── Run output ──────────────────────────────────────────────────────────── */
@@ -160,7 +178,7 @@ export function SubmissionOutput({
 
 /** One test case: a status gutter, the input, and expected vs actual. */
 function Case({ index, result }: { index: number; result: TestCaseResult }) {
-  const args = useMemo(() => result.input.map(formatValue), [result.input]);
+  const input = useMemo(() => formatInput(result.input), [result.input]);
 
   return (
     <li className="case" data-passed={result.passed || undefined}>
@@ -179,7 +197,7 @@ function Case({ index, result }: { index: number; result: TestCaseResult }) {
             <dt>
               <Label>Input</Label>
             </dt>
-            <dd className="case__val">{args.join(", ")}</dd>
+            <dd className="case__val">{input}</dd>
           </div>
 
           {result.error ? (

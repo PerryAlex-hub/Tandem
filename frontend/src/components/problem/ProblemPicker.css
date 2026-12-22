@@ -79,6 +79,40 @@
   flex-wrap: wrap;
 }
 
+/* Which catalogue. A bordered pair, so it reads as a switch rather than as
+   two more filters sitting next to the difficulty row. */
+.picker__sources {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.picker__sources {
+  flex-shrink: 0;
+}
+
+.picker__source {
+  padding: 3px var(--s-2);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: var(--track-label);
+  color: var(--fg-faint);
+  transition:
+    color var(--motion),
+    background var(--motion);
+}
+.picker__source + .picker__source {
+  border-left: 1px solid var(--line);
+}
+.picker__source:hover {
+  color: var(--fg-muted);
+}
+.picker__source[data-active] {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
 .picker__diffs {
   display: flex;
   gap: var(--s-1);
@@ -160,6 +194,15 @@
 .picker__rowtitle {
   font-size: var(--text-sm);
   color: var(--fg);
+}
+
+/* Contest problems have no difficulty label, so the tail of the row carries
+   their tags instead. Capped, or a six-tag problem pushes the title out. */
+.picker__rowtags {
+  max-width: 22ch;
+  font-size: var(--text-xs);
+  color: var(--fg-faint);
+  text-align: right;
 }
 
 .picker__none {
