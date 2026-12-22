@@ -14,16 +14,29 @@
 
 import {
   CELL,
+  COL_W,
+  FRAME_W,
   NODE_R,
   type ArrayShape,
   type EdgeShape,
+  type FramesShape,
   type MatrixShape,
   type NodeShape,
+  type TableShape,
   type Shape,
   newId,
 } from "./shapes";
 
-export type Structure = "tree" | "list" | "graph" | "array" | "matrix" | "stack";
+export type Structure =
+  | "tree"
+  | "list"
+  | "graph"
+  | "array"
+  | "matrix"
+  | "stack"
+  | "dp"
+  | "calls"
+  | "map";
 
 export interface Recipe {
   id: Structure;
@@ -71,6 +84,24 @@ export const RECIPES: Recipe[] = [
     hint: "Values top to bottom. Lands as a numbered column.",
     sample: "[4,8,15,16]",
   },
+  {
+    id: "dp",
+    label: "DP table",
+    hint: 'Two strings to compare, or "rows x cols" for an empty table.',
+    sample: "horse\nros",
+  },
+  {
+    id: "calls",
+    label: "Call stack",
+    hint: "One call per line, outermost first. Add -> value once it returns.",
+    sample: "fib(4)\nfib(3)\nfib(2) -> 1",
+  },
+  {
+    id: "map",
+    label: "Hash map",
+    hint: "key: value per line. A bare key counts occurrences instead.",
+    sample: "2: 0\n7: 1\n11: 2",
+  },
 ];
 
 export interface BuildOptions {
@@ -105,6 +136,12 @@ export function build(structure: Structure, input: string, options: BuildOptions
       return buildArray(text, options, true);
     case "matrix":
       return buildMatrix(text, options);
+    case "dp":
+      return buildDpTable(text, options);
+    case "calls":
+      return buildFrames(text, options);
+    case "map":
+      return buildTable(text, options);
   }
 }
 
@@ -391,6 +428,153 @@ function buildMatrix(text: string, options: BuildOptions): BuildResult {
     y: options.y,
     rows: padded,
     cell: CELL,
+  };
+  return { shapes: [shape], error: null };
+}
+
+/* A DP table either compares two sequences or is simply m by n.
+ *
+ * The two-sequence form is the one worth optimising for: edit distance, LCS
+ * and their relatives are most of what anyone opens a DP table for, and all of
+ * them want the extra leading row and column for the empty prefix. Getting
+ * that border wrong — or forgetting it exists — is the classic way these go
+ * off the rails, so it is built in rather than left to be remembered.
+ */
+function buildDpTable(text: string, options: BuildOptions): BuildResult {
+  const dims = /^\s*(\d+)\s*[x*×]\s*(\d+)\s*$/i.exec(text);
+  let rowLabels: string[];
+  let colLabels: string[];
+
+  if (dims) {
+    const rows = Number(dims[1]);
+    const cols = Number(dims[2]);
+    if (rows < 1 || cols < 1) return { shapes: [], error: "A table needs at least one cell." };
+    if (rows > 20 || cols > 20) {
+      return { shapes: [], error: `That is ${rows}×${cols} — too large to lay out readably.` };
+    }
+    rowLabels = Array(rows).fill("");
+    colLabels = Array(cols).fill("");
+  } else {
+    const words = text
+      .split(/\r?\n|\s*,\s*|\s+/)
+      .map((word) => word.replace(/^["']|["']$/g, "").trim())
+      .filter(Boolean);
+    if (words.length < 2) {
+      return {
+        shapes: [],
+        error: 'Give two sequences on separate lines, or dimensions like "5 x 4".',
+      };
+    }
+    const [down, across] = [words[0]!, words[1]!];
+    if (down.length > 19 || across.length > 19) {
+      return { shapes: [], error: "Those are too long to lay out readably — 19 characters each." };
+    }
+    // "ε" is the empty prefix: the border row and column every one of these
+    // needs and half of them forget.
+    rowLabels = ["ε", ...down.split("")];
+    colLabels = ["ε", ...across.split("")];
+  }
+
+  const shape: MatrixShape = {
+    id: newId(),
+    author: options.author,
+    color: options.color,
+    width: options.width,
+    kind: "matrix",
+    x: options.x,
+    y: options.y,
+    rows: rowLabels.map(() => Array(colLabels.length).fill("")),
+    cell: CELL,
+    rowLabels,
+    colLabels,
+    title: dims ? undefined : "dp",
+  };
+  return { shapes: [shape], error: null };
+}
+
+function buildFrames(text: string, options: BuildOptions): BuildResult {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return { shapes: [], error: "No calls found — one per line." };
+  if (lines.length > 20) {
+    return { shapes: [], error: `That is ${lines.length} frames — too many to lay out readably.` };
+  }
+
+  const frames = lines.map((line) => {
+    const split = /^(.*?)\s*(?:->|=>|=|returns)\s*(.+)$/i.exec(line);
+    return split
+      ? { label: split[1]!.trim(), ret: split[2]!.trim() }
+      : { label: line };
+  });
+
+  /* Written outermost-first, which is both how you say it out loud and, as it
+     happens, exactly the order the shape wants: index 0 is the base of the
+     stack, and the base is the call that started it. The drawing is what
+     flips, growing upward from y + h.
+
+     Reversing here instead would hang fib(4) off the top and leave the
+     innermost call holding up the whole stack. */
+
+  const widest = Math.max(...frames.map((f) => f.label.length + (f.ret?.length ?? 0)));
+
+  const shape: FramesShape = {
+    id: newId(),
+    author: options.author,
+    color: options.color,
+    width: options.width,
+    kind: "frames",
+    x: options.x,
+    y: options.y,
+    w: Math.max(FRAME_W, Math.min(320, widest * 9 + 40)),
+    frames,
+    title: "call stack",
+  };
+  return { shapes: [shape], error: null };
+}
+
+function buildTable(text: string, options: BuildOptions): BuildResult {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return { shapes: [], error: "No entries found — one per line." };
+
+  const pairs = lines.map((line) => {
+    const split = /^(.*?)\s*(?::|=>|->|=)\s*(.*)$/.exec(line);
+    return split ? [split[1]!.trim(), split[2]!.trim()] : [line, ""];
+  });
+
+  /* Bare keys mean "count these", which is the other thing a map on a board is
+     ever for. Doing it here saves tallying by hand, which is exactly the sort
+     of thing you get wrong while talking. */
+  const counting = pairs.every(([, value]) => value === "");
+  let rows: string[][];
+  if (counting) {
+    const counts = new Map<string, number>();
+    for (const [key] of pairs) counts.set(key!, (counts.get(key!) ?? 0) + 1);
+    rows = [...counts].map(([key, n]) => [key, String(n)]);
+  } else {
+    rows = pairs.map(([key, value]) => [key!, value!]);
+  }
+
+  if (rows.length > 24) {
+    return { shapes: [], error: `That is ${rows.length} rows — too many to lay out readably.` };
+  }
+
+  const shape: TableShape = {
+    id: newId(),
+    author: options.author,
+    color: options.color,
+    width: options.width,
+    kind: "table",
+    x: options.x,
+    y: options.y,
+    cols: counting ? ["value", "count"] : ["key", "value"],
+    rows,
+    colw: COL_W,
+    title: counting ? "counts" : "map",
   };
   return { shapes: [shape], error: null };
 }

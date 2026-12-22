@@ -248,3 +248,17 @@ export const MicOffIcon = ({ className }: IconProps) => (
     <path d="M8 11.75V14.25M2 2l12 12" />
   </svg>
 );
+
+export const NoteIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M2.5 2.5h11v7l-4 4h-7Z" />
+    <path d="M13.5 9.5h-4v4" />
+  </svg>
+);
+
+export const ClockIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <circle cx="8" cy="8" r="5.75" />
+    <path d="M8 4.75V8l2.25 1.75" />
+  </svg>
+);

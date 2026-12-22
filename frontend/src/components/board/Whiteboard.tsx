@@ -17,15 +17,23 @@ import {
   TextIcon,
   TrashIcon,
   UndoIcon,
+  ClockIcon,
+  NoteIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "../ui/icons";
 import {
   BOARD_H,
   BOARD_W,
+  FRAME_H,
   NODE_R,
+  NOTE_H,
+  NOTE_W,
   PALETTE,
+  ROW_H,
+  type FramesShape,
   type GridShape,
+  type TableShape,
   type NodeShape,
   type Scene,
   type Shape,
@@ -37,8 +45,11 @@ import {
   cellText,
   drawShape,
   fillKey,
+  badgeSize,
+  framesSize,
   gridSize,
   hitTest,
+  tableSize,
   isShapeKey,
   newId,
   parseShape,
@@ -59,6 +70,8 @@ const TOOLS: { id: Tool; label: string; icon: typeof PenIcon; hint: string }[] =
   { id: "ellipse", label: "Ellipse", icon: EllipseIcon, hint: "O" },
   { id: "arrow", label: "Arrow", icon: ArrowIcon, hint: "L" },
   { id: "text", label: "Text", icon: TextIcon, hint: "T" },
+  { id: "note", label: "Note", icon: NoteIcon, hint: "S — a sticky note for the reasoning" },
+  { id: "badge", label: "Complexity", icon: ClockIcon, hint: "C — park the time and space you landed on" },
   { id: "eraser", label: "Eraser", icon: EraserIcon, hint: "X" },
 ];
 
@@ -73,8 +86,33 @@ const SHORTCUTS: Record<string, Tool> = {
   o: "ellipse",
   l: "arrow",
   t: "text",
+  s: "note",
+  c: "badge",
   x: "eraser",
 };
+
+/* How much room each kind of edit needs, and what to call it. A cell holds a
+   number; a call frame holds "fib(4) -> 3". */
+const EDIT_LIMITS: Partial<Record<Editing["kind"], number>> = {
+  text: 120,
+  frame: 40,
+  badge: 30,
+  tablecell: 24,
+};
+
+const EDIT_PLACEHOLDERS: Partial<Record<Editing["kind"], string>> = {
+  cell: "value",
+  pointer: "i",
+  weight: "weight",
+  node: "label",
+  frame: "fib(4) -> 3",
+  badge: "O(n) / O(1)",
+  tablecell: "value",
+  text: "text",
+};
+
+/** Edits that need a wider box than a single cell value. */
+const WIDE_EDITS = new Set<Editing["kind"]>(["note", "frame", "badge", "text"]);
 
 const WIDTHS = [2, 3, 5];
 const ERASER_RADIUS = 10;
@@ -91,7 +129,7 @@ interface View {
 }
 
 interface Editing {
-  kind: "text" | "node" | "cell" | "pointer" | "weight";
+  kind: "text" | "node" | "cell" | "pointer" | "weight" | "note" | "badge" | "frame" | "tablecell";
   /** Board coordinates of the thing being edited. */
   x: number;
   y: number;
@@ -219,6 +257,17 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         ctx.stroke();
       } else if (shape.kind === "array" || shape.kind === "matrix") {
         const { w, h } = gridSize(shape);
+        ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
+      } else if (shape.kind === "frames") {
+        const { w, h } = framesSize(shape);
+        ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
+      } else if (shape.kind === "table") {
+        const { w, h } = tableSize(shape);
+        ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
+      } else if (shape.kind === "note") {
+        ctx.strokeRect(shape.x - 5, shape.y - 5, shape.w + 10, shape.h + 10);
+      } else if (shape.kind === "badge") {
+        const { w, h } = badgeSize(ctx, shape);
         ctx.strokeRect(shape.x - 5, shape.y - 5, w + 10, h + 10);
       }
       ctx.restore();
@@ -564,6 +613,44 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
       return;
     }
 
+    /* A note and a badge are both placed, not dragged out: you know how big a
+       sticky note is before you put it down. Both drop and immediately open
+       for typing, because an empty one is no use to anybody. */
+    if (tool === "note") {
+      const id = newId();
+      commit({
+        id,
+        author: socket.participantId,
+        color,
+        width,
+        kind: "note",
+        x: point.x - NOTE_W / 2,
+        y: point.y - 16,
+        w: NOTE_W,
+        h: NOTE_H,
+        text: "",
+      });
+      setEditing({ kind: "note", x: point.x - NOTE_W / 2 + 12, y: point.y, value: "", targetId: id });
+      return;
+    }
+
+    if (tool === "badge") {
+      const id = newId();
+      commit({
+        id,
+        author: socket.participantId,
+        color,
+        width,
+        kind: "badge",
+        x: point.x - 60,
+        y: point.y - 23,
+        time: "",
+        space: "",
+      });
+      setEditing({ kind: "badge", x: point.x - 60, y: point.y, value: "", targetId: id });
+      return;
+    }
+
     drawingRef.current = true;
 
     if (tool === "eraser") {
@@ -732,6 +819,55 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     const hit = topmostAt(point.x, point.y);
     if (!hit) return;
 
+    if (hit.kind === "note") {
+      setEditing({ kind: "note", x: hit.x + 12, y: hit.y + 16, value: hit.text, targetId: hit.id });
+      return;
+    }
+
+    if (hit.kind === "badge") {
+      setEditing({
+        kind: "badge",
+        x: hit.x,
+        y: hit.y + 23,
+        // One field, two values: typing "O(n log n) / O(n)" is faster than
+        // tabbing between boxes, and it is how you would say it anyway.
+        value: hit.time || hit.space ? `${hit.time} / ${hit.space}` : "",
+        targetId: hit.id,
+      });
+      return;
+    }
+
+    if (hit.kind === "frames") {
+      const index = frameAt(hit, point.y);
+      if (index === null) return;
+      const frame = hit.frames[index]!;
+      setEditing({
+        kind: "frame",
+        x: hit.x + 9,
+        y: hit.y + framesSize(hit).h - index * FRAME_H - FRAME_H / 2,
+        value: frame.ret ? `${frame.label} -> ${frame.ret}` : frame.label,
+        targetId: hit.id,
+        index,
+      });
+      return;
+    }
+
+    if (hit.kind === "table") {
+      const at = tableCellAt(hit, point.x, point.y);
+      if (!at) return;
+      setEditing({
+        kind: "tablecell",
+        x: hit.x + at.col * hit.colw + 8,
+        y: hit.y + (at.row + 1) * ROW_H + ROW_H / 2,
+        // Row -1 is the header, so its text is a column name.
+        value: at.row < 0 ? (hit.cols[at.col] ?? "") : (hit.rows[at.row]?.[at.col] ?? ""),
+        targetId: hit.id,
+        index: at.col,
+        row: at.row,
+      });
+      return;
+    }
+
     if (hit.kind === "node") {
       setEditing({ kind: "node", x: hit.x, y: hit.y, value: hit.label, targetId: hit.id });
     } else if (hit.kind === "text") {
@@ -765,8 +901,59 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     }
   }
 
+  /** Which frame of a call stack the point falls in, counting from the base. */
+  function frameAt(frames: FramesShape, y: number): number | null {
+    const { h } = framesSize(frames);
+    const fromTop = Math.floor((y - frames.y) / FRAME_H);
+    if (fromTop < 0 || y > frames.y + h) return null;
+    // Drawn bottom-up, so the topmost box is the last frame.
+    const index = frames.frames.length - 1 - fromTop;
+    return index >= 0 && index < frames.frames.length ? index : null;
+  }
+
+  /** Which table cell the point falls in. Row -1 is the header. */
+  function tableCellAt(table: TableShape, x: number, y: number): { row: number; col: number } | null {
+    const { w, h } = tableSize(table);
+    if (x < table.x || x > table.x + w || y < table.y || y > table.y + h) return null;
+    const col = Math.floor((x - table.x) / table.colw);
+    const row = Math.floor((y - table.y) / ROW_H) - 1;
+    const cols = Math.max(1, table.cols.length, ...table.rows.map((line) => line.length));
+    if (col < 0 || col >= cols || row >= table.rows.length) return null;
+    return { row, col };
+  }
+
   /** Shade or unshade the cell under the point with the current ink. */
   function markCell(x: number, y: number) {
+    /* Shading a call-stack frame or a map row is the same gesture as shading
+       an array cell, and for the same reason: it is how you point at the step
+       you are talking about. */
+    const top = topmostAt(x, y);
+    if (top?.kind === "frames" || top?.kind === "table") {
+      const key =
+        top.kind === "frames"
+          ? (() => {
+              const index = frameAt(top, y);
+              return index === null ? null : String(index);
+            })()
+          : (() => {
+              const at = tableCellAt(top, x, y);
+              return at && at.row >= 0 ? `${at.row},${at.col}` : null;
+            })();
+      if (key === null) return;
+
+      const guard = `${top.id}:${key}`;
+      if (markedRef.current.has(guard)) return;
+      markedRef.current.add(guard);
+
+      const live = liveShape(top.id);
+      if (!live || (live.kind !== "frames" && live.kind !== "table")) return;
+      const fills = { ...(live.fills ?? {}) };
+      if (fills[key] === color) delete fills[key];
+      else fills[key] = color;
+      socket.boardObjects.set(live.id, JSON.stringify({ ...live, fills }));
+      return;
+    }
+
     const cell = gridAt(x, y);
     if (!cell) return;
 
@@ -863,6 +1050,53 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
           ? withCellText(shape, editing.index!, editing.row ?? 0, value)
           : shape,
       );
+    } else if (editing.kind === "note" && editing.targetId) {
+      // A note left blank is deleted rather than left as an empty rectangle.
+      patch(editing.targetId, (shape) =>
+        shape.kind === "note" ? (value ? { ...shape, text: value } : null) : shape,
+      );
+    } else if (editing.kind === "badge" && editing.targetId) {
+      const [time, space] = value.split("/").map((part) => part.trim());
+      patch(editing.targetId, (shape) =>
+        shape.kind !== "badge"
+          ? shape
+          : time || space
+            ? { ...shape, time: time ?? "", space: space ?? "" }
+            : null,
+      );
+    } else if (editing.kind === "frame" && editing.targetId && editing.index !== undefined) {
+      const split = /^(.*?)\s*(?:->|=>|=)\s*(.+)$/.exec(value);
+      patch(editing.targetId, (shape) => {
+        if (shape.kind !== "frames") return shape;
+        if (!value) {
+          // Deleting the last frame deletes the stack; otherwise it pops.
+          if (shape.frames.length <= 1) return null;
+          return { ...shape, frames: shape.frames.filter((_, i) => i !== editing.index) };
+        }
+        const frames = shape.frames.map((frame, i) =>
+          i === editing.index
+            ? split
+              ? { label: split[1]!.trim(), ret: split[2]!.trim() }
+              : { label: value }
+            : frame,
+        );
+        return { ...shape, frames };
+      });
+    } else if (editing.kind === "tablecell" && editing.targetId && editing.index !== undefined) {
+      const col = editing.index;
+      const row = editing.row ?? 0;
+      patch(editing.targetId, (shape) => {
+        if (shape.kind !== "table") return shape;
+        if (row < 0) {
+          const cols = [...shape.cols];
+          cols[col] = value;
+          return { ...shape, cols };
+        }
+        const rows = shape.rows.map((line, r) =>
+          r === row ? line.map((cell, c) => (c === col ? value : cell)) : line,
+        );
+        return { ...shape, rows };
+      });
     } else if (editing.kind === "pointer" && editing.targetId && editing.index !== undefined) {
       if (existing) {
         patch(existing, (shape) =>
@@ -1053,29 +1287,37 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         />
 
         {editing && editorPos && (
-          <div className="board__editor" style={editorPos}>
-            <input
-              autoFocus
-              value={editing.value}
-              maxLength={editing.kind === "text" ? 120 : 8}
-              onChange={(event) => setEditing({ ...editing, value: event.target.value })}
-              onBlur={commitEditing}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") commitEditing();
-                if (event.key === "Escape") setEditing(null);
-              }}
-              placeholder={
-                editing.kind === "cell"
-                  ? "value"
-                  : editing.kind === "pointer"
-                    ? "i"
-                    : editing.kind === "weight"
-                      ? "weight"
-                      : editing.kind === "node"
-                        ? "label"
-                        : "text"
-              }
-            />
+          <div className="board__editor" style={editorPos} data-wide={WIDE_EDITS.has(editing.kind) || undefined}>
+            {editing.kind === "note" ? (
+              /* The one multi-line field on the board. Enter has to insert a
+                 newline here, so committing moves to Cmd/Ctrl+Enter. */
+              <textarea
+                autoFocus
+                rows={5}
+                value={editing.value}
+                maxLength={600}
+                onChange={(event) => setEditing({ ...editing, value: event.target.value })}
+                onBlur={commitEditing}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) commitEditing();
+                  if (event.key === "Escape") setEditing(null);
+                }}
+                placeholder="why this works…"
+              />
+            ) : (
+              <input
+                autoFocus
+                value={editing.value}
+                maxLength={EDIT_LIMITS[editing.kind] ?? 8}
+                onChange={(event) => setEditing({ ...editing, value: event.target.value })}
+                onBlur={commitEditing}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") commitEditing();
+                  if (event.key === "Escape") setEditing(null);
+                }}
+                placeholder={EDIT_PLACEHOLDERS[editing.kind] ?? "text"}
+              />
+            )}
           </div>
         )}
 
@@ -1233,18 +1475,50 @@ function contentBounds(scene: Scene): { x: number; y: number; w: number; h: numb
       case "array":
       case "matrix": {
         const { w, h } = gridSize(shape);
-        add(shape.x, shape.y - shape.cell * 0.4);
+        // A DP table's axis labels sit outside the grid on two sides, so they
+        // have to be counted or fitting the view clips them.
+        const labelled = shape.kind === "matrix" && !!shape.colLabels?.length;
+        add(shape.x - (labelled ? shape.cell * 0.9 : 0), shape.y - shape.cell * (labelled ? 0.95 : 0.4));
         // Room for the index rail and any pointers hanging below.
         add(shape.x + w, shape.y + h + shape.cell * 0.9);
         break;
       }
+      case "frames": {
+        const { w, h } = framesSize(shape);
+        add(shape.x, shape.y - 22);
+        add(shape.x + w, shape.y + h);
+        break;
+      }
+      case "table": {
+        const { w, h } = tableSize(shape);
+        add(shape.x, shape.y - 22);
+        add(shape.x + w, shape.y + h);
+        break;
+      }
+      case "note":
+        add(shape.x, shape.y);
+        add(shape.x + shape.w, shape.y + shape.h);
+        break;
+      case "badge":
+        add(shape.x, shape.y);
+        // Wider than it measures, which only ever errs toward showing it all.
+        add(shape.x + 11 * Math.max(shape.time.length, shape.space.length) + 82, shape.y + 46);
+        break;
       case "text":
         add(shape.x, shape.y);
         add(shape.x + shape.text.length * shape.size * 0.6, shape.y + shape.size * 1.4);
         break;
+      // Both are drawn relative to something else that is already counted.
       case "edge":
       case "pointer":
         break;
+      default: {
+        /* Adding a shape kind and forgetting it here is invisible until
+           someone presses Fit and their work scrolls off screen. This turns
+           that into a compile error. */
+        const unreachable: never = shape;
+        void unreachable;
+      }
     }
   }
 

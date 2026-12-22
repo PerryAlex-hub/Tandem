@@ -197,6 +197,33 @@
   outline: none;
 }
 
+/* A cell value is centred in a narrow box because that is where it will sit
+   once committed. A note or a call frame is prose, so it gets room and reads
+   left-aligned. */
+.board__editor[data-wide] input {
+  width: 22ch;
+  text-align: left;
+}
+
+.board__editor textarea {
+  width: 26ch;
+  padding: var(--s-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border: var(--hair) solid var(--accent);
+  border-radius: var(--radius);
+  outline: none;
+  resize: none;
+}
+
+.board__editor textarea::placeholder,
+.board__editor input::placeholder {
+  color: var(--fg-muted);
+}
+
 .board__viewctl {
   position: absolute;
   right: var(--s-3);

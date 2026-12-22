@@ -18,6 +18,12 @@
  *     pointer stores the cell it marks rather than a position, so it follows
  *     the array it belongs to.
  *
+ *   Reasoning aids — dp (a matrix with labelled axes), frames, table, note,
+ *     badge. These exist because the four things people actually draw while
+ *     taking a problem apart are a DP table, a call stack, a key-to-value map
+ *     and a note to themselves about why. Each was previously a dozen
+ *     rectangles and a lot of patience.
+ *
  * Structured shapes are mostly not drawn by hand. builders.ts turns the
  * notation a problem already gives you — `[3,9,20,null,null,15,7]`, an edge
  * list, a matrix — into laid-out shapes in one go. Drawing a ten-node tree
@@ -32,6 +38,18 @@ export const NODE_R = 24;
 /** Default side of one array or matrix cell, in board units. */
 export const CELL = 52;
 
+/** A sticky note's default footprint. Roughly a real 3x3 pad's proportions. */
+export const NOTE_W = 210;
+export const NOTE_H = 150;
+
+/** Height of one call-stack frame and one table row. */
+export const FRAME_H = 34;
+export const ROW_H = 30;
+
+/** Default width of a call-stack frame and of one table column. */
+export const FRAME_W = 180;
+export const COL_W = 110;
+
 export type Tool =
   | "select"
   | "node"
@@ -43,6 +61,8 @@ export type Tool =
   | "ellipse"
   | "arrow"
   | "text"
+  | "note"
+  | "badge"
   | "eraser";
 
 interface Base {
@@ -87,6 +107,61 @@ export type MatrixShape = Base & {
   title?: string;
   /** "row,col" to the colour that cell is shaded with. */
   fills?: Record<string, string>;
+  /* Axis labels are what turn a matrix into a DP table. The numeric rails are
+     still drawn underneath them, because in a DP table the index and the
+     character at that index are different things and confusing the two is the
+     single most common way these go wrong. */
+  rowLabels?: string[];
+  colLabels?: string[];
+};
+
+/** A call stack, or any trace of nested calls: one box per frame.
+ *
+ *  Index 0 is the *first* call, so it is drawn at the bottom and the stack
+ *  grows upward, which is the way everyone draws it and the opposite of the
+ *  way an array is numbered. */
+export type FramesShape = Base & {
+  kind: "frames";
+  x: number;
+  y: number;
+  w: number;
+  /** label is the call, ret is what it gave back once it is known. */
+  frames: { label: string; ret?: string }[];
+  title?: string;
+  /** Frame indices (as strings) to the colour they are shaded with. */
+  fills?: Record<string, string>;
+};
+
+/** A key-to-value table: a hash map, a frequency count, a memo. */
+export type TableShape = Base & {
+  kind: "table";
+  x: number;
+  y: number;
+  cols: string[];
+  rows: string[][];
+  colw: number;
+  title?: string;
+  /** "row,col" to the colour that cell is shaded with. */
+  fills?: Record<string, string>;
+};
+
+/** A sticky note. Where the reasoning goes that the drawing cannot hold. */
+export type NoteShape = Base & {
+  kind: "note";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text: string;
+};
+
+/** The complexity you have talked yourself into, parked on the board. */
+export type BadgeShape = Base & {
+  kind: "badge";
+  x: number;
+  y: number;
+  time: string;
+  space: string;
 };
 
 /** A labelled marker on one cell of an array or matrix — i, j, left, slow. */
@@ -108,7 +183,11 @@ export type Shape =
   | EdgeShape
   | ArrayShape
   | MatrixShape
-  | PointerShape;
+  | PointerShape
+  | FramesShape
+  | TableShape
+  | NoteShape
+  | BadgeShape;
 
 /** Anything whose cells a pointer can mark or the mark tool can shade. */
 export type GridShape = ArrayShape | MatrixShape;
@@ -205,7 +284,10 @@ export function buildScene(
 function rank(shape: Shape): number {
   if (shape.kind === "edge") return 0;
   if (shape.kind === "node" || shape.kind === "array" || shape.kind === "matrix") return 2;
+  if (shape.kind === "frames" || shape.kind === "table") return 2;
   if (shape.kind === "pointer") return 3;
+  // Notes and badges are annotations laid over the work, so they go on top.
+  if (shape.kind === "note" || shape.kind === "badge") return 4;
   return 1;
 }
 
@@ -360,7 +442,286 @@ export function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scene: Sc
     case "pointer":
       drawPointer(ctx, shape, scene, color);
       return;
+
+    case "frames":
+      drawFrames(ctx, shape, scene, color);
+      return;
+
+    case "table":
+      drawTable(ctx, shape, scene, color);
+      return;
+
+    case "note":
+      drawNote(ctx, shape, scene, color);
+      return;
+
+    case "badge":
+      drawBadge(ctx, shape, scene, color);
+      return;
   }
+}
+
+/** Footprint of the shapes that have one, for hit testing and layout. */
+export function framesSize(frames: FramesShape): { w: number; h: number } {
+  return { w: frames.w, h: Math.max(1, frames.frames.length) * FRAME_H };
+}
+
+export function tableSize(table: TableShape): { w: number; h: number } {
+  const cols = Math.max(1, table.cols.length, ...table.rows.map((row) => row.length));
+  return { w: cols * table.colw, h: (table.rows.length + 1) * ROW_H };
+}
+
+/** Lays text out inside a width, breaking on words and then, if a single word
+ *  is still too long, mid-word. Returns the lines. */
+function wrap(ctx: CanvasRenderingContext2D, text: string, max: number): string[] {
+  const lines: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    if (!paragraph) {
+      lines.push("");
+      continue;
+    }
+    let line = "";
+    for (const word of paragraph.split(/\s+/)) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (ctx.measureText(candidate).width <= max) {
+        line = candidate;
+        continue;
+      }
+      if (line) lines.push(line);
+      // A single unbreakable token — a long identifier, usually.
+      let rest = word;
+      while (ctx.measureText(rest).width > max && rest.length > 1) {
+        let cut = rest.length;
+        while (cut > 1 && ctx.measureText(rest.slice(0, cut)).width > max) cut -= 1;
+        lines.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      line = rest;
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+function drawFrames(
+  ctx: CanvasRenderingContext2D,
+  frames: FramesShape,
+  scene: Scene,
+  color: string,
+): void {
+  const count = Math.max(1, frames.frames.length);
+  const { h } = framesSize(frames);
+
+  frames.frames.forEach((frame, index) => {
+    // Bottom-up: frame 0 is the oldest call and sits at the base.
+    const top = frames.y + h - (index + 1) * FRAME_H;
+    const fill = frames.fills?.[String(index)];
+    const isTop = index === count - 1;
+
+    ctx.beginPath();
+    ctx.rect(frames.x, top, frames.w, FRAME_H);
+    ctx.fillStyle = fill
+      ? withAlpha(inkFor(fill, scene), scene.light ? 0.22 : 0.26)
+      : scene.surface;
+    ctx.fill();
+    ctx.strokeStyle = fill ? inkFor(fill, scene) : color;
+    // The frame currently executing is the one you are reasoning about, so it
+    // carries a heavier edge than the ones waiting underneath it.
+    ctx.lineWidth = isTop ? frames.width + 1 : frames.width;
+    ctx.stroke();
+
+    ctx.fillStyle = scene.ink;
+    ctx.font = label(13, isTop ? 700 : 500);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(trim(frame.label, 18), frames.x + 9, top + FRAME_H / 2);
+
+    if (frame.ret !== undefined && frame.ret !== "") {
+      ctx.fillStyle = scene.muted;
+      ctx.font = label(12);
+      ctx.textAlign = "right";
+      ctx.fillText(`→ ${trim(frame.ret, 8)}`, frames.x + frames.w - 9, top + FRAME_H / 2);
+    }
+  });
+
+  if (frames.title) {
+    ctx.fillStyle = scene.muted;
+    ctx.font = label(13, 600);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(frames.title, frames.x, frames.y - 8);
+  }
+
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
+function drawTable(
+  ctx: CanvasRenderingContext2D,
+  table: TableShape,
+  scene: Scene,
+  color: string,
+): void {
+  const cols = Math.max(1, table.cols.length, ...table.rows.map((row) => row.length));
+  const { w } = tableSize(table);
+
+  // Header.
+  ctx.beginPath();
+  ctx.rect(table.x, table.y, w, ROW_H);
+  ctx.fillStyle = withAlpha(color, scene.light ? 0.14 : 0.16);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = table.width;
+  ctx.stroke();
+
+  ctx.fillStyle = scene.ink;
+  ctx.font = label(12, 700);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  for (let c = 0; c < cols; c += 1) {
+    const text = table.cols[c] ?? "";
+    if (text) ctx.fillText(trim(text, 11), table.x + c * table.colw + 8, table.y + ROW_H / 2);
+    if (c > 0) {
+      ctx.beginPath();
+      ctx.moveTo(table.x + c * table.colw, table.y);
+      ctx.lineTo(table.x + c * table.colw, table.y + ROW_H);
+      ctx.stroke();
+    }
+  }
+
+  table.rows.forEach((row, r) => {
+    const top = table.y + (r + 1) * ROW_H;
+    for (let c = 0; c < cols; c += 1) {
+      const fill = table.fills?.[`${r},${c}`];
+      ctx.beginPath();
+      ctx.rect(table.x + c * table.colw, top, table.colw, ROW_H);
+      ctx.fillStyle = fill
+        ? withAlpha(inkFor(fill, scene), scene.light ? 0.22 : 0.26)
+        : scene.surface;
+      ctx.fill();
+      ctx.strokeStyle = fill ? inkFor(fill, scene) : color;
+      ctx.stroke();
+
+      const text = row[c] ?? "";
+      if (text) {
+        ctx.fillStyle = scene.ink;
+        // The key column reads as a label, the rest as values.
+        ctx.font = label(12, c === 0 ? 600 : 500);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(trim(text, 11), table.x + c * table.colw + 8, top + ROW_H / 2);
+      }
+    }
+  });
+
+  if (table.title) {
+    ctx.fillStyle = scene.muted;
+    ctx.font = label(13, 600);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(table.title, table.x, table.y - 8);
+  }
+
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
+function drawNote(
+  ctx: CanvasRenderingContext2D,
+  note: NoteShape,
+  scene: Scene,
+  color: string,
+): void {
+  /* A note is the one filled shape on the board. Everything else is an
+     outline, so the fill is what makes a note read as a piece of paper lying
+     on top of the drawing rather than another box in it. */
+  ctx.beginPath();
+  ctx.rect(note.x, note.y, note.w, note.h);
+  ctx.fillStyle = withAlpha(color, scene.light ? 0.16 : 0.14);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = note.width;
+  ctx.stroke();
+
+  if (!note.text) {
+    ctx.fillStyle = scene.muted;
+    ctx.font = label(12);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("double-click to write", note.x + 12, note.y + 12);
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
+    return;
+  }
+
+  const size = 13;
+  ctx.font = label(size);
+  ctx.fillStyle = scene.ink;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+
+  const lineHeight = size * 1.45;
+  const lines = wrap(ctx, note.text, note.w - 24);
+  const room = Math.floor((note.h - 20) / lineHeight);
+  lines.slice(0, room).forEach((line, index) => {
+    ctx.fillText(line, note.x + 12, note.y + 11 + index * lineHeight);
+  });
+  if (lines.length > room) {
+    // Say the note is cut off rather than pretending it ended there.
+    ctx.fillStyle = scene.muted;
+    ctx.fillText("…", note.x + 12, note.y + 11 + room * lineHeight);
+  }
+
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
+/** Width of a complexity badge. Measured, because O(n log n) is not O(1). */
+export function badgeSize(
+  ctx: CanvasRenderingContext2D,
+  badge: BadgeShape,
+): { w: number; h: number } {
+  ctx.font = label(12, 600);
+  const time = ctx.measureText(`time ${badge.time || "?"}`).width;
+  const space = ctx.measureText(`space ${badge.space || "?"}`).width;
+  return { w: Math.max(96, time, space) + 22, h: 46 };
+}
+
+function drawBadge(
+  ctx: CanvasRenderingContext2D,
+  badge: BadgeShape,
+  scene: Scene,
+  color: string,
+): void {
+  const { w, h } = badgeSize(ctx, badge);
+
+  ctx.beginPath();
+  ctx.rect(badge.x, badge.y, w, h);
+  ctx.fillStyle = scene.surface;
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = badge.width;
+  ctx.stroke();
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  const rows: [string, string][] = [
+    ["time", badge.time || "?"],
+    ["space", badge.space || "?"],
+  ];
+  rows.forEach(([name, value], index) => {
+    const y = badge.y + 13 + index * 19;
+    ctx.fillStyle = scene.muted;
+    ctx.font = label(10, 600);
+    ctx.fillText(name, badge.x + 11, y);
+    ctx.fillStyle = scene.ink;
+    ctx.font = label(12, 700);
+    ctx.fillText(value, badge.x + 11 + 38, y);
+  });
+
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
 }
 
 function label(size: number, weight = 500): string {
@@ -539,12 +900,37 @@ function drawGrid(
     }
   }
 
+  /* DP axis labels sit *outside* the numeric rails, at full contrast: in a DP
+     table the index and the character at that index are different things, and
+     running them together is the usual way one of these comes out wrong. */
+  if (grid.kind === "matrix" && grid.colLabels?.length) {
+    ctx.fillStyle = scene.ink;
+    ctx.font = label(Math.round(size * 0.3), 700);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    grid.colLabels.forEach((text, c) => {
+      if (c < cols) ctx.fillText(trim(text, 4), grid.x + c * size + size / 2, grid.y - size * 0.18);
+    });
+  }
+
+  if (grid.kind === "matrix" && grid.rowLabels?.length) {
+    ctx.fillStyle = scene.ink;
+    ctx.font = label(Math.round(size * 0.3), 700);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    grid.rowLabels.forEach((text, r) => {
+      if (r < rows) ctx.fillText(trim(text, 4), grid.x - size * 0.52, grid.y + r * size + size / 2);
+    });
+  }
+
   if (grid.title) {
     ctx.fillStyle = scene.muted;
     ctx.font = label(Math.round(size * 0.26), 600);
     ctx.textAlign = "left";
     ctx.textBaseline = "bottom";
-    ctx.fillText(grid.title, grid.x, grid.y - size * 0.22);
+    // Clears the column labels when a DP table has both.
+    const lift = grid.kind === "matrix" && grid.colLabels?.length ? size * 0.62 : size * 0.22;
+    ctx.fillText(grid.title, grid.x, grid.y - lift);
   }
 
   ctx.textAlign = "start";
@@ -698,6 +1084,41 @@ export function hitTest(shape: Shape, x: number, y: number, radius: number, scen
       const { w, h } = gridSize(shape);
       return (
         x >= shape.x - radius && x <= shape.x + w + radius && y >= shape.y - radius && y <= shape.y + h + radius
+      );
+    }
+
+    case "frames": {
+      const { w, h } = framesSize(shape);
+      return (
+        x >= shape.x - radius && x <= shape.x + w + radius &&
+        y >= shape.y - radius && y <= shape.y + h + radius
+      );
+    }
+
+    case "table": {
+      const { w, h } = tableSize(shape);
+      return (
+        x >= shape.x - radius && x <= shape.x + w + radius &&
+        y >= shape.y - radius && y <= shape.y + h + radius
+      );
+    }
+
+    // A note is filled, so unlike a rectangle its whole face is grabbable.
+    case "note":
+      return (
+        x >= shape.x - radius && x <= shape.x + shape.w + radius &&
+        y >= shape.y - radius && y <= shape.y + shape.h + radius
+      );
+
+    case "badge": {
+      /* Measuring needs a canvas context, which hit testing has no reason to
+         hold. The widest realistic value is about this, and over-reaching by a
+         few units on an object you are trying to click is the harmless
+         direction to be wrong in. */
+      const w = Math.max(96, 11 * Math.max(shape.time.length, shape.space.length) + 60) + 22;
+      return (
+        x >= shape.x - radius && x <= shape.x + w + radius &&
+        y >= shape.y - radius && y <= shape.y + 46 + radius
       );
     }
 
