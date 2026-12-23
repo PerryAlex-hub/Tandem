@@ -40,7 +40,7 @@ from app.services.contest_problem_service import (
     load_contest_cases,
 )
 from app.services.contest_service import run_contest_submission
-from app.execution.stubs import stub_for
+from app.execution.stubs import is_multi_test, stub_for
 from app.services.submission_service import RUN_SAMPLE_SIZE, run_submission
 
 logger = logging.getLogger(__name__)
@@ -260,7 +260,13 @@ async def set_room_language_endpoint(
         # A contest problem has no per-problem starter code, so switching
         # language swaps the stub. Without this the editor would keep the old
         # language's skeleton and Run would compile it as the new one.
-        await _seed_text(room.code, stub_for(language), db, replace=True)
+        contest = await get_contest_problem(db, room.current_contest_slug)
+        await _seed_text(
+            room.code,
+            stub_for(language, multi_test=is_multi_test(contest.statement if contest else None)),
+            db,
+            replace=True,
+        )
 
     return RoomLanguage(language=language)
 

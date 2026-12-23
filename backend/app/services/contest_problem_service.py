@@ -8,7 +8,7 @@ third party. Everything here is a query.
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.execution.stubs import stub_for
+from app.execution.stubs import is_multi_test, stub_for
 from app.models.contest_problem import ContestProblem, ContestTest
 from app.schemas.contest import ContestProblemOut
 from app.services.contest_service import describe_grading
@@ -83,7 +83,9 @@ async def contest_problem_out(
     case_count = await count_contest_cases(db, problem.slug)
     out = ContestProblemOut.model_validate(problem)
     out.case_count = case_count
-    out.starter_code = stub_for(language)
+    # Whether the skeleton loops over cases is a property of the problem, so
+    # it is read from the statement rather than fixed per language.
+    out.starter_code = stub_for(language, multi_test=is_multi_test(problem.statement))
     out.grading = describe_grading(problem, case_count)
     # A contest problem is judged on what the program prints, so every
     # language the runner can execute can also be graded -- no marshalling,

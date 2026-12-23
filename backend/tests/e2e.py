@@ -532,6 +532,32 @@ async def main():
             after = await C.editor_text()
             check("language switch swaps the contest stub",
                   "package main" in after, after[:40])
+            check("the swapped stub keeps the same shape",
+                  "func solve()" in after and "bufio" in after, after[:40])
+
+            # The skeleton is the same three parts in every language: a token
+            # reader, a solve to replace, and buffered output.
+            from app.execution.stubs import STUBS, is_multi_test, stub_for
+
+            missing = [name for name in STUBS if "solve" not in stub_for(name).lower()]
+            check("every language's stub has a solve to fill in", not missing, missing)
+            empty = [name for name in STUBS if not stub_for(name).strip()]
+            check("every language's stub is non-empty", not empty, empty)
+            check("an unknown language gets an empty editor, not a wrong stub",
+                  stub_for("brainfuck") == "", repr(stub_for("brainfuck")))
+
+            check("a case count in the statement is read as multi-case",
+                  is_multi_test("The first line contains t -- the number of test cases."))
+            check("a plain first line is not read as a case count",
+                  not is_multi_test("The first line contains n, the length of the array."))
+
+            # A multi-case problem gets the loop; a single-case one does not.
+            looped = stub_for("python", multi_test=True)
+            once = stub_for("python", multi_test=False)
+            check("a multi-case problem gets a loop over the cases",
+                  "for _ in range(int(nxt())):" in looped, looped.splitlines()[-3:])
+            check("a single-case problem just calls solve once",
+                  "for _ in range" not in once and "\nsolve()" in once, once.splitlines()[-3:])
 
             # Picking a LeetCode problem has to clear the contest one.
             await c.post(f"{API}/rooms/{croom}/problem", json={"frontend_id": 1})
