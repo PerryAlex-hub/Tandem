@@ -466,7 +466,7 @@ function RoomWorkspace({
         voice={voice}
         onJoinVoice={() => void socket?.voice.join()}
         onLeaveVoice={() => socket?.voice.leave()}
-        onToggleMute={() => socket?.voice.setMuted(!voice.muted)}
+        onToggleMute={() => void socket?.voice.setMuted(!voice.muted)}
       />
 
       {fatal && (

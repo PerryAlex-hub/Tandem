@@ -85,10 +85,22 @@ const SPEAKING_THRESHOLD = 0.045;
 /* Speech has gaps between words. Without a hold, the indicator strobes. */
 const SPEAKING_HOLD_MS = 450;
 
+/* The browser's own echo canceller is the reason two people on laptop speakers
+   do not feed back into each other. Named once, because mute reopens the
+   microphone and has to ask for exactly the same thing. */
+const MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  video: false,
+};
+
 interface Connection {
   pc: RTCPeerConnection;
   displayName: string;
   audio: HTMLAudioElement;
+  /** Our end of the audio we send them. Kept whether or not it has a track:
+   *  muting removes the track, and a sender with none is how the connection
+   *  survives that without renegotiating. */
+  sender: RTCRtpSender;
   /** ICE that arrived before the remote description was set. */
   pending: RTCIceCandidateInit[];
   meter: Meter | null;
@@ -159,12 +171,7 @@ export class VoiceMesh {
     this.publish();
 
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        // The browser's own echo canceller is the reason two people on laptop
-        // speakers do not feed back into each other.
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
+      this.stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     } catch (err) {
       this.connecting = false;
       this.error =
@@ -196,12 +203,62 @@ export class VoiceMesh {
     this.publish();
   }
 
-  setMuted(muted: boolean): void {
+  /** Mute by giving the microphone back, not by sending silence.
+   *
+   *  Setting `track.enabled = false` is the usual trick, and it does stop the
+   *  audio reaching anyone. What it does not do is close the device, so the
+   *  browser goes on showing its recording indicator and the operating system
+   *  goes on listing the tab as using the microphone. Being told you are muted
+   *  while your machine says you are being recorded is not a reassuring
+   *  combination, and the indicator is the one a person actually trusts.
+   *
+   *  So mute stops the track outright. The sender stays in place with no track
+   *  on it, which keeps the peer connection up and needs no renegotiation, and
+   *  unmuting opens the microphone again and hands the new track to each
+   *  sender. Permission is already granted by then, so there is no second
+   *  prompt. */
+  async setMuted(muted: boolean): Promise<void> {
+    if (!this.joined || muted === this.muted) return;
     this.muted = muted;
-    // Disabling the track still sends silence, which keeps the connection and
-    // its stats alive. Removing it would force a renegotiation.
-    this.stream?.getAudioTracks().forEach((track) => (track.enabled = !muted));
     this.publish();
+
+    if (muted) {
+      this.releaseMicrophone();
+    } else if (!(await this.openMicrophone())) {
+      // Taking it back failed -- unplugged, or revoked in site settings.
+      this.muted = true;
+    }
+    this.publish();
+  }
+
+  /** Close the microphone and take the track off every sender. */
+  private releaseMicrophone(): void {
+    this.connections.forEach((c) => void c.sender.replaceTrack(null));
+    this.selfMeter?.source.disconnect();
+    this.selfMeter = null;
+    this.selfSpeaking = false;
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+  }
+
+  /** Open the microphone and give the track to every sender. */
+  private async openMicrophone(): Promise<boolean> {
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+    } catch {
+      this.error = "Could not reopen the microphone.";
+      this.stream = null;
+      return false;
+    }
+
+    this.error = null;
+    const track = this.stream.getAudioTracks()[0] ?? null;
+    this.connections.forEach((c) => void c.sender.replaceTrack(track));
+    // A fresh stream needs a fresh meter: the old one was reading a track
+    // that has since been stopped.
+    this.selfMeter = this.meterFor(this.stream);
+    this.selfLastLoudAt = 0;
+    return true;
   }
 
   get isJoined(): boolean {
@@ -331,10 +388,16 @@ export class VoiceMesh {
     audio.style.display = "none";
     document.body.appendChild(audio);
 
+    // A transceiver rather than addTrack, so the sender exists even while the
+    // microphone is released. Someone joining the room while you are muted
+    // still gets an audio line, and unmuting fills it in.
+    const sender = pc.addTransceiver("audio", { direction: "sendrecv" }).sender;
+
     const c: Connection = {
       pc,
       displayName,
       audio,
+      sender,
       pending: [],
       meter: null,
       connected: false,
@@ -343,7 +406,8 @@ export class VoiceMesh {
     };
     this.connections.set(participantId, c);
 
-    this.stream?.getTracks().forEach((track) => pc.addTrack(track, this.stream!));
+    const track = this.stream?.getAudioTracks()[0];
+    if (track) void sender.replaceTrack(track);
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {
