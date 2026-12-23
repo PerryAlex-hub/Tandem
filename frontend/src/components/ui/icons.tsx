@@ -116,6 +116,13 @@ export const UndoIcon = ({ className }: IconProps) => (
   </svg>
 );
 
+/* Undo's mirror image, so the pair reads as one control at a glance. */
+export const RedoIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M13 7.5H6a3.5 3.5 0 0 0 0 7h4M13 7.5l-3-3M13 7.5l-3 3" />
+  </svg>
+);
+
 export const SendIcon = ({ className }: IconProps) => (
   <svg {...base} className={className}>
     <path d="M14 2 2 7l4.5 1.5L8 13l6-11Z" />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as Y from "yjs";
 import type { RoomSocket } from "../../lib/room-socket";
 import type { Problem } from "../../lib/types";
 import { IconButton, Label } from "../ui/primitives";
@@ -16,6 +17,9 @@ import {
   PointerIcon,
   RectIcon,
   TextIcon,
+  CopyIcon,
+  CrossIcon,
+  RedoIcon,
   TrashIcon,
   UndoIcon,
   ClockIcon,
@@ -64,7 +68,7 @@ import { buildDiagram, planDiagram } from "./fromProblem";
 import "./Whiteboard.css";
 
 const TOOLS: { id: Tool; label: string; icon: typeof PenIcon; hint: string }[] = [
-  { id: "select", label: "Select", icon: CursorIcon, hint: "V — move things, double-click to edit" },
+  { id: "select", label: "Select", icon: CursorIcon, hint: "V — drag a box to pick several, shift-click to add" },
   { id: "node", label: "Node", icon: NodeIcon, hint: "N — drop a single node" },
   { id: "edge", label: "Edge", icon: EdgeIcon, hint: "E — drag one node onto another" },
   { id: "pointer", label: "Pointer", icon: PointerIcon, hint: "G — label a cell: i, j, left, slow" },
@@ -125,6 +129,9 @@ const MAX_SCALE = 3;
 /** How often a drag writes to the CRDT, so the other side sees it move live
  *  without one update per pointer event. */
 const DRAG_THROTTLE_MS = 50;
+/* How far a duplicate lands from its original: far enough to grab, close
+   enough to still read as a copy of that one. */
+const DUPLICATE_OFFSET = 24;
 
 interface View {
   scale: number;
@@ -180,7 +187,10 @@ export function Whiteboard({
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [edgeFrom, setEdgeFrom] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  /* What is selected. A list rather than one id, so a marquee or a
+     shift-click can gather several and move or delete them together. */
+  const [selection, setSelection] = useState<string[]>([]);
+  const [canRedo, setCanRedo] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [themeTick, setThemeTick] = useState(0);
 
@@ -192,15 +202,28 @@ export function Whiteboard({
   const draftRef = useRef<Shape | null>(null);
   const drawingRef = useRef(false);
   const panRef = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
-  const dragRef = useRef<{ id: string; lastX: number; lastY: number; wroteAt: number } | null>(null);
+  const dragRef = useRef<
+    { ids: string[]; lastX: number; lastY: number; wroteAt: number } | null
+  >(null);
+  /* Where each dragged shape currently sits, before the throttle writes it.
+     The committed copy is skipped while an id is in here, or the old position
+     would show through underneath the one following the pointer. */
+  const dragDraftRef = useRef<Map<string, Shape>>(new Map());
+  /** The rubber-band rectangle, in board coordinates, while it is being drawn. */
+  const marqueeRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const spaceRef = useRef(false);
   /** Loose end of an edge being dragged, in board coordinates. */
   const edgeToRef = useRef<{ x: number; y: number } | null>(null);
   /** Cells already toggled in this mark drag, so one pass does not flicker. */
   const markedRef = useRef<Set<string>>(new Set());
-  // Ids this client created, newest first — so Undo removes your own work and
-  // never someone else's. Generated structures go in as one batch.
-  const mineRef = useRef<string[][]>([]);
+  /* Undo is Yjs's own, scoped to this client.
+
+     The hand-rolled version was a stack of ids this client had added, so Undo
+     could only ever delete something: moving a node, retyping a cell or
+     clearing a shape left nothing to go back to. An UndoManager tracks the
+     changes themselves, and because remote updates arrive under a different
+     origin it still never reaches the other person's work. */
+  const undoRef = useRef<Y.UndoManager | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -251,7 +274,14 @@ export function Whiteboard({
 
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * tx, dpr * ty);
 
-    for (const shape of scene.shapes) drawShape(ctx, shape, scene);
+    const dragging = dragDraftRef.current;
+    for (const shape of scene.shapes) {
+      // Skip the committed copy of anything mid-drag: its preview is drawn
+      // below, at the pointer, and both at once reads as a doubled ghost.
+      if (dragging.has(shape.id)) continue;
+      drawShape(ctx, shape, scene);
+    }
+    for (const shape of dragging.values()) drawShape(ctx, shape, scene);
     if (draftRef.current) drawShape(ctx, draftRef.current, scene);
 
     const accent = scene.light ? "#4e7a00" : "#cdfa50";
@@ -260,7 +290,7 @@ export function Whiteboard({
     // from, so it is obvious what the next drag will connect to.
     const ring = (id: string | null, dash: boolean) => {
       if (!id) return;
-      const shape = scene.shapes.find((s) => s.id === id);
+      const shape = dragDraftRef.current.get(id) ?? scene.shapes.find((s) => s.id === id);
       if (!shape) return;
       ctx.save();
       ctx.strokeStyle = accent;
@@ -287,8 +317,25 @@ export function Whiteboard({
       }
       ctx.restore();
     };
-    ring(selected, false);
+    for (const id of selection) ring(id, false);
     ring(edgeFrom, true);
+
+    // The rubber band. Drawn last so it sits over everything it is gathering.
+    const band = marqueeRef.current;
+    if (band) {
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1 / scale;
+      ctx.setLineDash([4 / scale, 3 / scale]);
+      ctx.fillStyle = `${accent}14`;
+      const x = Math.min(band.x0, band.x1);
+      const y = Math.min(band.y0, band.y1);
+      const w = Math.abs(band.x1 - band.x0);
+      const h = Math.abs(band.y1 - band.y0);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
 
     // The edge being dragged, from its source node to the cursor.
     const source = edgeFrom ? scene.nodes.get(edgeFrom) : undefined;
@@ -303,7 +350,7 @@ export function Whiteboard({
       ctx.stroke();
       ctx.restore();
     }
-  }, [scene, selected, edgeFrom]);
+  }, [scene, selection, edgeFrom]);
 
   /* Size the backing store to the stage. The canvas is absolutely positioned
    * so it contributes nothing to the stage's own size — were it in flow,
@@ -432,10 +479,7 @@ export function Whiteboard({
   const commit = useCallback(
     (shape: Shape, mine = true) => {
       socket.boardObjects.set(shape.id, JSON.stringify(shape));
-      if (mine) {
-        mineRef.current.push([shape.id]);
-        setCanUndo(true);
-      }
+      void mine;
     },
     [socket],
   );
@@ -470,8 +514,6 @@ export function Whiteboard({
       for (const shape of result.shapes) socket.boardObjects.set(shape.id, JSON.stringify(shape));
     });
 
-    mineRef.current.push(result.shapes.map((shape) => shape.id));
-    setCanUndo(true);
     setBuildError(null);
     setInsertOpen(false);
     wantsFit.current = true;
@@ -518,8 +560,6 @@ export function Whiteboard({
       for (const shape of shapes) socket.boardObjects.set(shape.id, JSON.stringify(shape));
     });
 
-    mineRef.current.push(shapes.map((shape) => shape.id));
-    setCanUndo(true);
     setBuildError(null);
     setInsertOpen(false);
     wantsFit.current = true;
@@ -534,6 +574,110 @@ export function Whiteboard({
     setBuildError(null);
   }
 
+  /* Create the undo manager once per board document.
+
+     `captureTimeout` groups edits made in quick succession into one step, so
+     a drag -- which writes every 50ms -- comes back in a single Undo rather
+     than crawling backwards. Remote updates carry their own origin and are
+     not tracked, so Undo never reaches across to the other person. */
+  useEffect(() => {
+    const manager = new Y.UndoManager(socket.boardObjects, { captureTimeout: 400 });
+    undoRef.current = manager;
+
+    const sync = () => {
+      setCanUndo(manager.canUndo());
+      setCanRedo(manager.canRedo());
+    };
+    manager.on("stack-item-added", sync);
+    manager.on("stack-item-popped", sync);
+    manager.on("stack-cleared", sync);
+    sync();
+
+    return () => {
+      manager.off("stack-item-added", sync);
+      manager.off("stack-item-popped", sync);
+      manager.off("stack-cleared", sync);
+      manager.destroy();
+      undoRef.current = null;
+    };
+  }, [socket]);
+
+  /* ── Selection actions ───────────────────────────────────────────────── */
+
+  /** Remove everything selected, in one step so one Undo brings it all back. */
+  const deleteSelection = useCallback(() => {
+    if (!selection.length) return;
+    socket.boardDoc.transact(() => {
+      for (const id of selection) {
+        socket.boardObjects.delete(id);
+        // An edge whose end has gone would otherwise dangle, drawn to a node
+        // that is no longer there.
+        for (const [key, raw] of socket.boardObjects.entries()) {
+          const shape = parseShape(raw);
+          if (!shape) continue;
+          if (shape.kind === "edge" && (shape.from === id || shape.to === id)) {
+            socket.boardObjects.delete(key);
+          }
+          if (shape.kind === "pointer" && shape.target === id) {
+            socket.boardObjects.delete(key);
+          }
+        }
+      }
+    });
+    setSelection([]);
+  }, [selection, socket]);
+
+  /** Move the selection by a whole number of board units. */
+  const nudgeSelection = useCallback(
+    (dx: number, dy: number) => {
+      if (!selection.length) return;
+      socket.boardDoc.transact(() => {
+        for (const id of selection) {
+          const raw = socket.boardObjects.get(id);
+          const shape = raw ? parseShape(raw) : null;
+          if (shape) socket.boardObjects.set(id, JSON.stringify(translate(shape, dx, dy)));
+        }
+      });
+    },
+    [selection, socket],
+  );
+
+  /** Copy the selection, offset a little, and select the copies. */
+  const duplicateSelection = useCallback(() => {
+    if (!selection.length) return;
+    // Edges are copied only when both of their nodes are, so a duplicate is
+    // never wired back into the original.
+    const remap = new Map<string, string>();
+    for (const id of selection) remap.set(id, newId());
+
+    const copies: Shape[] = [];
+    for (const id of selection) {
+      const raw = socket.boardObjects.get(id);
+      const shape = raw ? parseShape(raw) : null;
+      if (!shape) continue;
+      if (shape.kind === "edge") {
+        const from = remap.get(shape.from);
+        const to = remap.get(shape.to);
+        if (!from || !to) continue;
+        copies.push({ ...shape, id: remap.get(id)!, from, to });
+        continue;
+      }
+      if (shape.kind === "pointer") {
+        const target = remap.get(shape.target);
+        if (!target) continue;
+        copies.push({ ...shape, id: remap.get(id)!, target });
+        continue;
+      }
+      copies.push({ ...translate(shape, DUPLICATE_OFFSET, DUPLICATE_OFFSET), id: remap.get(id)! });
+    }
+    if (!copies.length) return;
+
+    socket.boardDoc.transact(() => {
+      for (const shape of copies) socket.boardObjects.set(shape.id, JSON.stringify(shape));
+    });
+    setSelection(copies.map((shape) => shape.id));
+  }, [selection, socket]);
+
   /* ── Keyboard ────────────────────────────────────────────────────────── */
 
   useEffect(() => {
@@ -547,7 +691,48 @@ export function Whiteboard({
         if (event.key === "Escape") setInsertOpen(false);
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase();
+        // Undo, and redo under both spellings: Ctrl+Shift+Z is the editor's,
+        // Ctrl+Y is Windows'.
+        if (key === "z" && !event.shiftKey) {
+          event.preventDefault();
+          undoRef.current?.undo();
+        } else if ((key === "z" && event.shiftKey) || key === "y") {
+          event.preventDefault();
+          undoRef.current?.redo();
+        } else if (key === "a") {
+          event.preventDefault();
+          setSelection(scene.shapes.map((shape) => shape.id));
+        } else if (key === "d") {
+          event.preventDefault();
+          duplicateSelection();
+        }
+        return;
+      }
+      if (event.altKey) return;
+
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        deleteSelection();
+        return;
+      }
+
+      // Arrow keys nudge: one board unit, or ten with Shift, which is about
+      // the spacing the generated diagrams use.
+      const STEP = event.shiftKey ? 10 : 1;
+      const arrows: Record<string, [number, number]> = {
+        ArrowLeft: [-STEP, 0],
+        ArrowRight: [STEP, 0],
+        ArrowUp: [0, -STEP],
+        ArrowDown: [0, STEP],
+      };
+      const delta = arrows[event.key];
+      if (delta) {
+        event.preventDefault();
+        nudgeSelection(delta[0], delta[1]);
+        return;
+      }
 
       const next = SHORTCUTS[event.key.toLowerCase()];
       if (next) {
@@ -558,7 +743,7 @@ export function Whiteboard({
       }
       if (event.key === "Escape") {
         setEdgeFrom(null);
-        setSelected(null);
+        setSelection([]);
         setEditing(null);
         setInsertOpen(false);
       }
@@ -573,7 +758,7 @@ export function Whiteboard({
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
     };
-  }, []);
+  }, [scene, deleteSelection, nudgeSelection, duplicateSelection]);
 
   /* ── Pointer handling ────────────────────────────────────────────────── */
 
@@ -664,9 +849,38 @@ export function Whiteboard({
 
     if (tool === "select") {
       const hit = topmostAt(point.x, point.y);
-      setSelected(hit?.id ?? null);
-      if (hit && hit.kind !== "edge" && hit.kind !== "pointer") {
-        dragRef.current = { id: hit.id, lastX: point.x, lastY: point.y, wroteAt: 0 };
+      const additive = event.shiftKey;
+
+      if (!hit) {
+        // Empty canvas: start a rubber band. Shift keeps what is already
+        // selected, so a band can be added to a selection rather than
+        // replacing it.
+        if (!additive) setSelection([]);
+        marqueeRef.current = { x0: point.x, y0: point.y, x1: point.x, y1: point.y };
+        drawingRef.current = true;
+        return;
+      }
+
+      // Which ids this gesture will act on. Computed here rather than read
+      // from state below, because setSelection has not applied yet.
+      let ids: string[];
+      if (additive) {
+        ids = selection.includes(hit.id)
+          ? selection.filter((id) => id !== hit.id)
+          : [...selection, hit.id];
+      } else {
+        // Clicking inside an existing multi-selection keeps it, so a group
+        // can be dragged without having to re-gather it every time.
+        ids = selection.includes(hit.id) ? selection : [hit.id];
+      }
+      setSelection(ids);
+
+      const movable = ids.filter((id) => {
+        const shape = scene.shapes.find((s) => s.id === id);
+        return shape && shape.kind !== "edge" && shape.kind !== "pointer";
+      });
+      if (movable.length && !additive) {
+        dragRef.current = { ids: movable, lastX: point.x, lastY: point.y, wroteAt: 0 };
       }
       return;
     }
@@ -742,23 +956,45 @@ export function Whiteboard({
     const drag = dragRef.current;
     if (drag) {
       const point = toBoard(event);
-      const raw = socket.boardObjects.get(drag.id);
-      const shape = raw ? parseShape(raw) : null;
-      if (shape) {
-        const moved = translate(shape, point.x - drag.lastX, point.y - drag.lastY);
-        drag.lastX = point.x;
-        drag.lastY = point.y;
-        // Throttled so a drag is a handful of updates, not hundreds, while
-        // still moving live on the other side.
-        const now = performance.now();
-        if (now - drag.wroteAt > DRAG_THROTTLE_MS) {
-          drag.wroteAt = now;
-          socket.boardObjects.set(drag.id, JSON.stringify(moved));
-        } else {
-          draftRef.current = moved;
-          render();
-        }
+      const dx = point.x - drag.lastX;
+      const dy = point.y - drag.lastY;
+      drag.lastX = point.x;
+      drag.lastY = point.y;
+
+      for (const id of drag.ids) {
+        // Carry on from the preview when there is one: reading the committed
+        // copy between throttled writes would snap the shape back.
+        const current =
+          dragDraftRef.current.get(id) ??
+          (() => {
+            const raw = socket.boardObjects.get(id);
+            return raw ? parseShape(raw) : null;
+          })();
+        if (current) dragDraftRef.current.set(id, translate(current, dx, dy));
       }
+
+      // Throttled so a drag is a handful of updates, not hundreds, while
+      // still moving live on the other side.
+      const now = performance.now();
+      if (now - drag.wroteAt > DRAG_THROTTLE_MS) {
+        drag.wroteAt = now;
+        // One transaction, so the other side sees the group move at once and
+        // undo treats it as a single step.
+        socket.boardDoc.transact(() => {
+          for (const [id, shape] of dragDraftRef.current) {
+            socket.boardObjects.set(id, JSON.stringify(shape));
+          }
+        });
+      }
+      render();
+      return;
+    }
+
+    if (marqueeRef.current) {
+      const point = toBoard(event);
+      marqueeRef.current.x1 = point.x;
+      marqueeRef.current.y1 = point.y;
+      render();
       return;
     }
 
@@ -803,11 +1039,44 @@ export function Whiteboard({
     const drag = dragRef.current;
     if (drag) {
       // Flush whatever the throttle held back.
-      if (draftRef.current) {
-        socket.boardObjects.set(drag.id, JSON.stringify(draftRef.current));
-        draftRef.current = null;
+      const pending = dragDraftRef.current;
+      if (pending.size) {
+        socket.boardDoc.transact(() => {
+          for (const [id, shape] of pending) socket.boardObjects.set(id, JSON.stringify(shape));
+        });
+        pending.clear();
       }
       dragRef.current = null;
+      render();
+      return;
+    }
+
+    const band = marqueeRef.current;
+    if (band) {
+      marqueeRef.current = null;
+      drawingRef.current = false;
+
+      const x = Math.min(band.x0, band.x1);
+      const y = Math.min(band.y0, band.y1);
+      const w = Math.abs(band.x1 - band.x0);
+      const h = Math.abs(band.y1 - band.y0);
+
+      // A band smaller than a few pixels is a click on empty canvas, which
+      // has already cleared the selection. Treating it as a marquee would
+      // select nothing and flicker the ring.
+      if (w > 3 || h > 3) {
+        const caught = scene.shapes
+          .filter((shape) => {
+            const b = shapeBounds([shape]);
+            // Edges and pointers report no bounds of their own: they hang off
+            // a shape that is caught on its own merits.
+            if (!b) return false;
+            return b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y;
+          })
+          .map((shape) => shape.id);
+        setSelection((previous) => [...new Set([...previous, ...caught])]);
+      }
+      render();
       return;
     }
 
@@ -1184,28 +1453,25 @@ export function Whiteboard({
   }
 
   function undo() {
-    const batch = mineRef.current.pop();
-    if (batch) {
-      socket.boardDoc.transact(() => {
-        for (const id of batch) socket.boardObjects.delete(id);
-      });
-    }
-    setCanUndo(mineRef.current.length > 0);
+    undoRef.current?.undo();
+  }
+
+  function redo() {
+    undoRef.current?.redo();
   }
 
   function clearAll() {
     socket.boardDoc.transact(() => {
       for (const id of [...socket.boardObjects.keys()]) socket.boardObjects.delete(id);
     });
-    mineRef.current = [];
-    setCanUndo(false);
-    setSelected(null);
+    setSelection([]);
     setEdgeFrom(null);
   }
 
   function resizeGrid(delta: number) {
-    if (!selected) return;
-    const grid = liveShape(selected);
+    const only = selection.length === 1 ? selection[0] : null;
+    if (!only) return;
+    const grid = liveShape(only);
     if (!grid || (grid.kind !== "array" && grid.kind !== "matrix")) return;
 
     if (grid.kind === "array") {
@@ -1222,7 +1488,9 @@ export function Whiteboard({
     socket.boardObjects.set(grid.id, JSON.stringify({ ...grid, rows }));
   }
 
-  const selectedGrid = selected ? scene.grids.get(selected) : undefined;
+  // The row/column stepper only makes sense for a single grid.
+  const selectedGrid =
+    selection.length === 1 ? scene.grids.get(selection[0]!) : undefined;
   const recipe = RECIPES.find((item) => item.id === structure)!;
 
   /* ── Screen position of the inline editor ────────────────────────────── */
@@ -1325,9 +1593,34 @@ export function Whiteboard({
         )}
 
         <div className="board__group">
-          <span className="board__count tnum">{scene.shapes.length}</span>
+          {/* How much is on the board, and how much of it you have hold of. */}
+          <span
+            className="board__count tnum"
+            data-shapes={scene.shapes.length}
+            data-selected={selection.length}
+            title={selection.length ? `${selection.length} selected` : "shapes on the board"}
+          >
+            {selection.length ? `${selection.length}/${scene.shapes.length}` : scene.shapes.length}
+          </span>
           <IconButton label="Undo your last change" disabled={!canUndo} onClick={undo}>
             <UndoIcon />
+          </IconButton>
+          <IconButton label="Redo" disabled={!canRedo} onClick={redo}>
+            <RedoIcon />
+          </IconButton>
+          <IconButton
+            label="Duplicate the selection (Ctrl+D)"
+            disabled={!selection.length}
+            onClick={duplicateSelection}
+          >
+            <CopyIcon />
+          </IconButton>
+          <IconButton
+            label="Delete the selection (Del)"
+            disabled={!selection.length}
+            onClick={deleteSelection}
+          >
+            <CrossIcon />
           </IconButton>
           <IconButton label="Clear the board for everyone" onClick={clearAll}>
             <TrashIcon />
