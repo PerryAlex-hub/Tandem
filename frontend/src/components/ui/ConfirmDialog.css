@@ -1,0 +1,72 @@
+/* Matches the problem picker's overlay: a flat scrim, a hairline panel, and
+   no backdrop-filter anywhere. Sits above it, so a confirmation raised from
+   the picker is not drawn underneath it. */
+
+.confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--s-4);
+}
+
+.confirm__scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  cursor: default;
+}
+
+.confirm__panel {
+  position: relative;
+  width: min(420px, 100%);
+  border: var(--hair) solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.confirm__head {
+  padding: var(--s-3) var(--s-4);
+  border-bottom: var(--hair) solid var(--line);
+  background: var(--bg-raised);
+}
+
+.confirm__title {
+  color: var(--fg);
+}
+
+.confirm__body {
+  padding: var(--s-4);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+
+/* The thing being named -- a language, a problem -- reads as the subject of
+   the sentence rather than running together with the prose. */
+.confirm__body strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.confirm__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border-top: var(--hair) solid var(--line);
+  background: var(--bg-raised);
+}
+
+@media (max-width: 480px) {
+  .confirm__foot {
+    flex-direction: column-reverse;
+  }
+  .confirm__foot .btn {
+    width: 100%;
+  }
+}

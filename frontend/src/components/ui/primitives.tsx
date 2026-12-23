@@ -15,6 +15,9 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "default" | "ghost" | "danger";
   size?: "sm" | "md";
   loading?: boolean;
+  /* React 19 passes `ref` as an ordinary prop, but it still has to be
+     declared -- the same reason Input below declares one. */
+  ref?: Ref<HTMLButtonElement>;
 };
 
 export function Button({
@@ -24,6 +27,7 @@ export function Button({
   children,
   className = "",
   disabled,
+  ref,
   ...rest
 }: ButtonProps) {
   return (
@@ -31,6 +35,7 @@ export function Button({
       className={`btn btn--${variant} btn--${size} ${className}`}
       disabled={disabled || loading}
       data-loading={loading || undefined}
+      ref={ref}
       {...rest}
     >
       {loading && <Spinner />}

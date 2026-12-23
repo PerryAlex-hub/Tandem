@@ -7,6 +7,7 @@ import { ApiError, api } from "../lib/api";
 import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from "../lib/session";
 import { useRoomSocket } from "../hooks/useRoomSocket";
 import { extensionFor, languageLabel, starterFor } from "../lib/languages";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import type { Problem } from "../lib/types";
 import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
 import { Split } from "../components/ui/Split";
@@ -330,6 +331,11 @@ function RoomWorkspace({
     onError: () => undefined,
   });
 
+  /* The language waiting on a confirmation, or null when nothing is pending.
+     Held here rather than asked for inline, because the question is now drawn
+     by the app instead of blocking the tab. */
+  const [pendingLanguage, setPendingLanguage] = useState<string | null>(null);
+
   const onLanguage = useCallback(
     (next: string) => {
       if (next === language) return;
@@ -338,16 +344,19 @@ function RoomWorkspace({
         ? starterFor(problem, language)
         : (contestProblem?.starter_code ?? "");
       const hasWork = current.trim().length > 0 && current.trim() !== starter.trim();
-      if (hasWork && !window.confirm(
-        `Switch the room to ${next}? This replaces the editor with ${next} starter code, ` +
-        `for everyone, and the code currently in it will be lost.`,
-      )) {
+      if (hasWork) {
+        setPendingLanguage(next);
         return;
       }
       changeLanguage.mutate(next);
     },
     [language, problem, contestProblem, socket, changeLanguage],
   );
+
+  const confirmLanguage = useCallback(() => {
+    if (pendingLanguage) changeLanguage.mutate(pendingLanguage);
+    setPendingLanguage(null);
+  }, [pendingLanguage, changeLanguage]);
 
   /* Run: the same cases Submit uses, stopped after the first few. */
   const runTests = useMutation({
@@ -740,6 +749,23 @@ function RoomWorkspace({
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
         onChosen={onChosen}
+      />
+
+      <ConfirmDialog
+        open={pendingLanguage !== null}
+        title="Switch language"
+        tone="danger"
+        confirmLabel={`Switch to ${languageLabel(pendingLanguage ?? "")}`}
+        cancelLabel="Keep editing"
+        onConfirm={confirmLanguage}
+        onCancel={() => setPendingLanguage(null)}
+        body={
+          <>
+            This replaces the editor with{" "}
+            <strong>{languageLabel(pendingLanguage ?? "")}</strong> starter code for everyone
+            in the room. The code currently in it will be lost.
+          </>
+        }
       />
     </div>
   );
