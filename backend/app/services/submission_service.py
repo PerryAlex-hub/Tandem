@@ -10,7 +10,11 @@ prose, and prose parsing has a long tail of failures:
   * design problems, where the answer is a sequence of method calls
   * tree and linked-list inputs, which LeetCode serialises in its own format
   * in-place problems, where the answer is the mutated argument, not the return
-  * answers that are valid in any order
+  * problems with several correct answers, where the stored expectation is only
+    one of them
+
+Answers that are valid in any order are read out of the statement and compared
+as collections, so those grade normally; see app/services/answer_shape.py.
 
 Rather than report those as wrong answers, this module works out up front
 whether a problem is gradable and says so. When it is not, the frontend should
@@ -29,6 +33,11 @@ from app.execution.signature import SignatureError, parse_signature
 from app.execution.sigtypes import TypeError_, encode_cases
 from app.execution.testcases import TestCaseError, parse_example_outputs, parse_example_testcases
 from app.models.problem import Problem
+from app.services.answer_shape import (
+    answer_is_ambiguous,
+    answer_order_insensitive,
+    canonical,
+)
 from app.services.runners import ExecutionError, execute_code
 
 logger = logging.getLogger(__name__)
@@ -167,6 +176,18 @@ def describe_grading(problem: Problem, imported_cases: int = 0, language: str = 
                       "an answer, which Tandem cannot check.",
         }
 
+    # Several different answers are all correct and the stored expectation is
+    # whichever one the generator's reference solution happened to produce.
+    # Grading would fail a correct solution for picking a different valid
+    # answer, which is a worse lie than saying nothing, so these are refused.
+    if answer_is_ambiguous(problem.description_html):
+        return {
+            "supported": False,
+            "reason": "This problem accepts more than one correct answer, so Tandem cannot "
+                      "check it against a single expected result. Use Run to try your own "
+                      "inputs.",
+        }
+
     blocking_tags = _tag_names(problem) & UNGRADABLE_TAGS
     if blocking_tags:
         return {
@@ -291,6 +312,11 @@ async def run_submission(
 
     total_available = len(imported_cases) if imported_cases else None
 
+    # Problems whose statement says the answer may come back in any order are
+    # compared as collections rather than position by position, so building the
+    # right answer the other way round still passes.
+    order_free = answer_order_insensitive(problem.description_html)
+
     # Python embeds the cases in the source; every other language reads them
     # from stdin, because only Python can be handed a value without being told
     # its type first.
@@ -368,7 +394,7 @@ async def run_submission(
         actual = outcome.get("ok")
         results.append({
             "input": test_case, "expected": expected, "actual": actual,
-            "passed": _matches(actual, expected), "error": None,
+            "passed": _matches(actual, expected, order_free=order_free), "error": None,
         })
 
     return {
@@ -409,8 +435,20 @@ def _expected_at(expected_outputs: list, index: int):
     return expected_outputs[index] if index < len(expected_outputs) else None
 
 
-def _matches(actual, expected) -> bool:
-    """Compare a result to its expected value, allowing for float imprecision."""
+def _matches(actual, expected, order_free: bool = False) -> bool:
+    """Compare a result to its expected value, allowing for float imprecision.
+
+    With `order_free`, both sides are put in a fixed arrangement first, so a
+    correct answer assembled in a different order still matches. The rest of
+    the comparison is unchanged: lengths must still agree, and numbers are
+    still compared with a tolerance.
+    """
+    if order_free:
+        actual, expected = canonical(actual), canonical(expected)
+        # Sorted once at every depth; comparing the elements below must not
+        # sort them again, which would be wasted work on the same values.
+        order_free = False
+
     if isinstance(actual, bool) or isinstance(expected, bool):
         # Guard against Python treating True == 1, which would pass a boolean
         # answer against a numeric expectation.
@@ -424,6 +462,6 @@ def _matches(actual, expected) -> bool:
     if isinstance(actual, list) and isinstance(expected, list):
         if len(actual) != len(expected):
             return False
-        return all(_matches(a, e) for a, e in zip(actual, expected))
+        return all(_matches(a, e, order_free=order_free) for a, e in zip(actual, expected))
 
     return actual == expected

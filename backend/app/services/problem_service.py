@@ -52,6 +52,9 @@ PROBLEM_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 def _problem_cache_key(frontend_id: int) -> str:
+    # v4: problems whose statement accepts more than one correct answer are no
+    # longer reported as gradable. An entry written before that would offer
+    # Submit on a problem Submit now declines.
     # v3: the cached value now lists every language that can grade the problem,
     # not just whether Python can. An entry written before that would leave the
     # editor thinking only Python grades.
@@ -59,7 +62,7 @@ def _problem_cache_key(frontend_id: int) -> str:
     # set changes that verdict. Bumping the version retires entries written
     # before the import rather than serving a stale "cannot grade this" for a
     # problem that is now gradable.
-    return f"problem:out:v3:{frontend_id}"
+    return f"problem:out:v4:{frontend_id}"
 
 
 async def get_problem_out(db: AsyncSession, frontend_id: int) -> ProblemOut | None:

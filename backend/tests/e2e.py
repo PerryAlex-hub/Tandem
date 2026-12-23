@@ -634,6 +634,57 @@ end""",
               not inplace["grading"]["supported"] and inplace["gradable_languages"] == [],
               (inplace["title"], inplace["grading"]["reason"]))
 
+        print("\n== what shape of answer a problem accepts ==")
+        from app.services.answer_shape import (
+            answer_is_ambiguous, answer_order_insensitive, canonical,
+        )
+
+        check("an example's wording does not loosen grading",
+              not answer_order_insensitive(
+                  "<p>Return the total.</p><p>Example 1:</p>"
+                  "<p>Dishes can be prepared in any order</p>"))
+        check("an order that must satisfy a condition stays order-sensitive",
+              not answer_order_insensitive(
+                  "<p>You may return the answer in any order that satisfies this.</p>"))
+        check("an operation allowed in any order is not the answer",
+              not answer_order_insensitive(
+                  "<p>You may rearrange the columns in any order.</p>"))
+        check("an answer allowed in any order is read as such",
+              answer_order_insensitive("<p>You may return the answer in any order.</p>"))
+        check("several correct answers is read as such",
+              answer_is_ambiguous("<p>If there are multiple answers, return any of them.</p>"))
+        check("any order is not read as several correct answers",
+              not answer_is_ambiguous("<p>You may return the answer in any order.</p>"))
+        check("canonical sorts at every depth",
+              canonical([[3, 1], [2]]) == [[1, 3], [2]], canonical([[3, 1], [2]]))
+        check("canonical orders mixed types without raising",
+              canonical([1, "a", True]) is not None, canonical([1, "a", True]))
+
+        # Two Sum says the answer may come back in any order. This solution
+        # returns every pair the other way round, which used to fail all of them.
+        await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 1})
+        await c.post(f"{API}/rooms/{lroom}/language", json={"language": "python"})
+        reversed_pairs = (await c.post(f"{API}/rooms/{lroom}/submit", json={"code": (
+            "class Solution:\n"
+            "    def twoSum(self, nums, target):\n"
+            "        seen = {}\n"
+            "        for i, v in enumerate(nums):\n"
+            "            if target - v in seen: return [i, seen[target - v]]\n"
+            "            seen[v] = i\n"
+            "        return []\n"
+        )})).json()
+        check("an answer built in the other order still passes",
+              reversed_pairs["status"] == "graded" and reversed_pairs["passed"],
+              f"{sum(1 for r in reversed_pairs['results'] if r['passed'])}"
+              f"/{len(reversed_pairs['results'])}")
+
+        # Gray Code accepts any valid sequence, so one stored expectation
+        # cannot judge it.
+        many = (await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 89})).json()
+        check("a problem with several correct answers is refused",
+              not many["grading"]["supported"] and many["gradable_languages"] == [],
+              (many["title"], many["grading"]["reason"][:60]))
+
         print("\n== meta ==")
         h = (await c.get(f"{API}/health")).json()
         check("health ok", h["status"]=="ok", h["checks"])
