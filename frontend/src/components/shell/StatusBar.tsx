@@ -1,4 +1,5 @@
 import type { ConnectionState } from "../../lib/room-socket";
+import { languageLabel } from "../../lib/languages";
 import type { GradingSupport } from "../../lib/types";
 import "./StatusBar.css";
 
@@ -49,7 +50,7 @@ export function StatusBar({
         <select value={language} onChange={(event) => onLanguage(event.target.value)}>
           {languages.map((name) => (
             <option key={name} value={name}>
-              {name}
+              {languageLabel(name)}
             </option>
           ))}
         </select>

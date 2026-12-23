@@ -395,17 +395,22 @@ function RoomWorkspace({
 
   /* Is the room on anything gradable at all? */
   const hasTask = Boolean(problem || contestProblem);
-
-  /* Contest problems are graded by feeding stdin to the program and comparing
-     stdout, which every language does. LeetCode problems are graded through a
-     generated Python harness, so in any other language Submit would run the
-     user's Java through a Python driver and report a syntax error -- blaming
-     the code rather than the feature. Better to disable it and say so. */
-  const wrongLanguage = Boolean(problem) && language !== "python";
   const grading = contestProblem?.grading ?? problem?.grading ?? null;
+
+  /* Which languages can grade the problem the room is on. A contest problem
+     is judged on what the program prints, so all thirteen can; an interview
+     problem is driven through a generated harness, so it is however many
+     Tandem can build that problem's arguments in -- nine, less the handful of
+     problems whose inputs only Python can express. */
+  const gradableLanguages = contestProblem?.gradable_languages
+    ?? problem?.gradable_languages
+    ?? null;
+  const wrongLanguage = Boolean(
+    gradableLanguages && gradableLanguages.length > 0 && !gradableLanguages.includes(language),
+  );
   const gradable = hasTask && (grading?.supported ?? true) && !wrongLanguage;
   const notGradableReason = wrongLanguage
-    ? `Submit grades Python only for interview problems. The room is in ${languageLabel(language)} — use Run, or pick a Codeforces problem.`
+    ? `Submit cannot grade ${languageLabel(language)} on this problem — use Run, or switch the room to a language it does grade.`
     : (grading?.reason ?? null);
 
   /* Keyboard shortcuts: the ones a coding tool is expected to have. */
@@ -435,10 +440,19 @@ function RoomWorkspace({
   }, [run, runTests, submit, togglePane, gradable]);
 
   const offline = state !== "live";
+  /* Only offer languages that can grade what the room is on. Offering one
+     that cannot is how you get a dead Submit button and no explanation. The
+     language the room is already in stays in the list whatever happens, so
+     the control is never left showing a blank. */
   const availableLanguages = useMemo(() => {
     const names = languages.data?.languages ?? [];
-    return names.length ? names : ["python"];
-  }, [languages.data]);
+    const all = names.length ? names : ["python"];
+    if (!gradableLanguages || gradableLanguages.length === 0) return all;
+
+    const allowed = new Set(gradableLanguages);
+    const offered = all.filter((name) => allowed.has(name) || name === language);
+    return offered.length ? offered : all;
+  }, [languages.data, gradableLanguages, language]);
 
   const failedCount = lastSubmission?.results.filter((r) => !r.passed).length ?? 0;
 

@@ -12,6 +12,7 @@ from app.execution.stubs import stub_for
 from app.models.contest_problem import ContestProblem, ContestTest
 from app.schemas.contest import ContestProblemOut
 from app.services.contest_service import describe_grading
+from app.services.runners.base import SUPPORTED_LANGUAGES
 
 
 def _filtered(statement, q: str | None, source: str | None,
@@ -84,4 +85,8 @@ async def contest_problem_out(
     out.case_count = case_count
     out.starter_code = stub_for(language)
     out.grading = describe_grading(problem, case_count)
+    # A contest problem is judged on what the program prints, so every
+    # language the runner can execute can also be graded -- no marshalling,
+    # no signature, nothing language-specific to go wrong.
+    out.gradable_languages = sorted(SUPPORTED_LANGUAGES) if case_count else []
     return out

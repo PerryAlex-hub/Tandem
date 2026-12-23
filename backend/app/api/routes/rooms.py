@@ -141,10 +141,34 @@ async def set_room_problem_endpoint(
 
     await set_current_problem(db, room, problem_out.frontend_id)
 
+    # Not every problem can be graded in every language -- a tree input has no
+    # form the Java driver can build, so such a problem is Python-only. Rather
+    # than leave the room in a language whose Submit button would be dead, move
+    # it to one that works and say so. The alternative is the thing people
+    # actually complain about: switching language and finding nothing grades.
+    moved_to = None
+    allowed = problem_out.gradable_languages
+    if allowed and room.current_language not in allowed:
+        moved_to = "python" if "python" in allowed else allowed[0]
+        await set_current_language(db, room, moved_to)
+
     await manager.broadcast(
         room.code,
         {"type": "set_problem", "payload": problem_out.model_dump(mode="json")},
     )
+
+    if moved_to is not None:
+        await manager.broadcast(
+            room.code, {"type": "set_language", "payload": {"language": moved_to}}
+        )
+        await manager.broadcast(room.code, {
+            "type": "notice",
+            "payload": {
+                "kind": "info",
+                "text": f"Moved the room to {moved_to}: this problem cannot be graded "
+                        f"in the language it was in.",
+            },
+        })
 
     # replace=True: picking a problem is an explicit "we are done with that
     # one", so the previous problem's code should not survive the switch.
@@ -437,6 +461,7 @@ async def _grade(db: AsyncSession, room, submitted: str, *, limit: int | None) -
         submitted,
         imported_cases=await load_cases(db, problem.frontend_id),
         limit=limit,
+        language=room.current_language,
     )
 
 

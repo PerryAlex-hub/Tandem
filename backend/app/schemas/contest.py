@@ -28,6 +28,11 @@ class ContestProblemOut(BaseModel):
 
     grading: GradingSupport | None = None
 
+    #: Every language Submit can grade this in -- all of them, for a contest
+    #: problem: it is a whole program judged on what it prints, and printing
+    #: is something every language the runner offers can do.
+    gradable_languages: list[str] = []
+
     model_config = ConfigDict(from_attributes=True)
 
 

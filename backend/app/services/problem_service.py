@@ -36,10 +36,13 @@ def problem_to_schema(problem: Problem, imported_cases: int = 0) -> ProblemOut:
     """
     # Imported here to avoid a circular import: the submission service needs
     # the Problem model, and this module needs its grading check.
-    from app.services.submission_service import describe_grading
+    from app.services.submission_service import describe_grading, gradable_languages
 
     out = ProblemOut.model_validate(problem)
     out.grading = GradingSupport(**describe_grading(problem, imported_cases=imported_cases))
+    # The verdict above is Python's. This is the whole list, so the editor can
+    # show which languages grade before anyone switches to one that does not.
+    out.gradable_languages = gradable_languages(problem, imported_cases=imported_cases)
     return out
 
 
@@ -49,11 +52,14 @@ PROBLEM_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 def _problem_cache_key(frontend_id: int) -> str:
+    # v3: the cached value now lists every language that can grade the problem,
+    # not just whether Python can. An entry written before that would leave the
+    # editor thinking only Python grades.
     # v2: the cached value includes a gradability verdict, and importing a test
     # set changes that verdict. Bumping the version retires entries written
     # before the import rather than serving a stale "cannot grade this" for a
     # problem that is now gradable.
-    return f"problem:out:v2:{frontend_id}"
+    return f"problem:out:v3:{frontend_id}"
 
 
 async def get_problem_out(db: AsyncSession, frontend_id: int) -> ProblemOut | None:

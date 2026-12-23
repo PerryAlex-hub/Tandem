@@ -32,6 +32,9 @@ export interface Problem {
   topic_tags: TopicTag[];
   code_snippets: CodeSnippet[];
   grading: GradingSupport | null;
+
+  /** Every language Submit can grade this problem in. */
+  gradable_languages: string[];
 }
 
 /* A competitive-programming problem: a whole program reading stdin, rather
@@ -51,6 +54,10 @@ export interface ContestProblem {
   starter_code: string;
   case_count: number;
   grading: GradingSupport | null;
+
+  /** Every language Submit can grade this in: all of them, for a contest
+   *  problem, which is judged on what the program prints. */
+  gradable_languages: string[];
 }
 
 /** One row in the picker. No statement: the list would be megabytes. */
@@ -169,6 +176,7 @@ export type ServerFrame =
       payload: { participant_id: string; display_name: string; anchor: number | null; head: number | null };
     }
   | { type: "chat"; payload: { participant_id: string; display_name: string; text: string } }
+  | { type: "notice"; payload: { kind: "info" | "error"; text: string } }
   | { type: "set_problem"; payload: Problem }
   | { type: "set_contest_problem"; payload: ContestProblem }
   | { type: "run_result"; payload: RunResult }

@@ -17,4 +17,7 @@ class ProblemOut(BaseModel):
     # Run instead rather than letting someone submit and get a false failure.
     grading: GradingSupport | None = None
 
+    #: Every language Submit can grade this problem in. Empty while unknown.
+    gradable_languages: list[str] = []
+
     model_config = ConfigDict(from_attributes=True)

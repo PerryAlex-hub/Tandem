@@ -141,6 +141,15 @@ def build_cases(record: dict, param_names: list[str]) -> list[dict]:
         except (TypeError, ValueError):
             continue
 
+        # A null expected value means the generator's reference solution
+        # returned nothing, which happens when the generated input breaks a
+        # guarantee the problem makes -- a Two Sum input with no pair that
+        # sums to the target, say. Java could not even return null from the
+        # `int` such a problem declares. Keeping these fails correct
+        # solutions, so they are dropped.
+        if expected is None:
+            continue
+
         cases.append({"args": args, "expected": expected})
 
     return cases

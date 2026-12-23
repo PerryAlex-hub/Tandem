@@ -21,8 +21,12 @@ import json
 import logging
 import re
 
+from app.execution.drivers import DRIVER_LANGUAGES, build_program
 from app.execution.harness import RESULT_PREFIX, build_harness
+from app.execution.langsig import SignatureError as LangSignatureError
+from app.execution.langsig import method_name_for, parse_java_signature
 from app.execution.signature import SignatureError, parse_signature
+from app.execution.sigtypes import TypeError_, encode_cases
 from app.execution.testcases import TestCaseError, parse_example_outputs, parse_example_testcases
 from app.models.problem import Problem
 from app.services.runners import ExecutionError, execute_code
@@ -32,9 +36,28 @@ logger = logging.getLogger(__name__)
 # Topic tags whose problems the harness cannot express.
 UNGRADABLE_TAGS = {"Design", "Linked List", "Tree", "Binary Tree", "Binary Search Tree"}
 
-# The only language the grading harness knows how to generate.
+# Python is graded by the older harness, which embeds the cases in the source
+# and needs no type information at all. Every other language is graded by a
+# generated driver -- see app/execution/drivers.py -- which does.
 GRADING_LANGUAGE = "python"
 GRADING_SNIPPET_SLUG = "python3"
+
+#: Every language Submit can grade an interview problem in.
+GRADABLE_LANGUAGES: frozenset[str] = frozenset({GRADING_LANGUAGE}) | DRIVER_LANGUAGES
+
+# The snippet each language's starter code is filed under, which is not always
+# the name Tandem uses for the language.
+_SNIPPET_SLUGS = {
+    "python": "python3",
+    "javascript": "javascript",
+    "typescript": "typescript",
+    "java": "java",
+    "c++": "cpp",
+    "csharp": "csharp",
+    "go": "golang",
+    "ruby": "ruby",
+    "php": "php",
+}
 
 # Answers within this margin count as equal, matching LeetCode's own tolerance
 # on float problems. Without it a correct solution fails on a last decimal.
@@ -63,7 +86,36 @@ def starter_code(problem: Problem, language: str = GRADING_SNIPPET_SLUG) -> str:
     return ""
 
 
-def describe_grading(problem: Problem, imported_cases: int = 0) -> dict:
+_VOID_METHOD = re.compile(r"public\s+void\s+\w+\s*\(")
+
+
+def _returns_void(problem: Problem) -> bool:
+    """Does the problem want the input mutated rather than an answer returned?"""
+    return bool(_VOID_METHOD.search(_snippet(problem, "java")))
+
+
+def _snippet(problem: Problem, language: str) -> str:
+    """One language's starter code, or "" when the problem ships none."""
+    slug = _SNIPPET_SLUGS.get(language)
+    for snippet in problem.code_snippets or []:
+        if snippet.get("langSlug") == slug:
+            return snippet.get("code") or ""
+    return ""
+
+
+def grading_plan(problem: Problem, language: str):
+    """What a driver needs to grade this problem in this language.
+
+    Returns (method_name, signature). Raises LangSignatureError or TypeError_
+    when the problem cannot be driven in anything but Python -- a tree input,
+    say, whose Java type has no canonical form.
+    """
+    signature = parse_java_signature(_snippet(problem, "java"))
+    method = method_name_for(language, _snippet(problem, language))
+    return method, signature
+
+
+def describe_grading(problem: Problem, imported_cases: int = 0, language: str = GRADING_LANGUAGE) -> dict:
     """Can this problem be auto-graded? Checked before running anything.
 
     `imported_cases` is how many cases app/scripts/import_test_cases.py has
@@ -104,6 +156,17 @@ def describe_grading(problem: Problem, imported_cases: int = 0) -> dict:
                       "method, which Tandem cannot grade automatically.",
         }
 
+    # An in-place problem returns nothing: the answer is the mutated argument.
+    # The imported cases record that return as null, so every submission
+    # "matches" and a wrong answer passes as readily as a right one. A false
+    # pass is worse than no grading, so these are refused outright.
+    if _returns_void(problem):
+        return {
+            "supported": False,
+            "reason": "This problem asks you to modify the input in place rather than return "
+                      "an answer, which Tandem cannot check.",
+        }
+
     blocking_tags = _tag_names(problem) & UNGRADABLE_TAGS
     if blocking_tags:
         return {
@@ -111,6 +174,32 @@ def describe_grading(problem: Problem, imported_cases: int = 0) -> dict:
             "reason": f"Inputs for {', '.join(sorted(blocking_tags))} problems use a "
                       f"serialised format Tandem cannot rebuild yet.",
         }
+
+    if language not in GRADABLE_LANGUAGES:
+        return {
+            "supported": False,
+            "reason": f"Submit cannot grade {language} yet. Run it against your own input, "
+                      "or switch the room to a language Tandem grades.",
+        }
+
+    if language != GRADING_LANGUAGE:
+        # Everything but Python is driven from the signature, so the signature
+        # has to be one the drivers can express.
+        if not _snippet(problem, language).strip():
+            return {
+                "supported": False,
+                "reason": f"This problem ships no {language} starter code.",
+            }
+        try:
+            grading_plan(problem, language)
+        except LangSignatureError as exc:
+            return {"supported": False, "reason": str(exc)}
+        except TypeError_:
+            return {
+                "supported": False,
+                "reason": "This problem's inputs use a type Tandem can only build in Python. "
+                          "Switch the room to Python to submit it.",
+            }
 
     if imported_cases:
         return {"supported": True, "reason": None}
@@ -134,6 +223,20 @@ def describe_grading(problem: Problem, imported_cases: int = 0) -> dict:
     return {"supported": True, "reason": None}
 
 
+def gradable_languages(problem: Problem, imported_cases: int = 0) -> list[str]:
+    """Every language Submit can grade this particular problem in.
+
+    Language-independent, so it can be computed once and cached with the
+    problem. The editor uses it to say which languages will grade before the
+    user switches, rather than after they press Submit.
+    """
+    return sorted(
+        language
+        for language in GRADABLE_LANGUAGES
+        if describe_grading(problem, imported_cases, language)["supported"]
+    )
+
+
 # How many cases Run checks. Run is the quick "am I on the right track"
 # button, so it uses the first few and returns in a second or two; Submit is
 # the real verdict and runs everything.
@@ -145,6 +248,7 @@ async def run_submission(
     submitted_code: str,
     imported_cases: list[dict] | None = None,
     limit: int | None = None,
+    language: str = GRADING_LANGUAGE,
 ) -> dict:
     """Grade a submission, against the imported case set when one exists.
 
@@ -153,7 +257,9 @@ async def run_submission(
     not to exercise passes. Both paths produce the same result shape, so the
     caller and the frontend cannot tell which ran.
     """
-    support = describe_grading(problem, imported_cases=len(imported_cases or []))
+    support = describe_grading(
+        problem, imported_cases=len(imported_cases or []), language=language
+    )
     if not support["supported"]:
         return {
             "status": "unsupported",
@@ -164,6 +270,8 @@ async def run_submission(
 
     snippet = _python_snippet(problem)
     method_name, param_count = parse_signature(snippet["code"])
+    # `method_name` drives only the Python harness; the other languages get
+    # their own name from their own snippet, below.
 
     if imported_cases:
         # Already positional and in signature order: the importer did that
@@ -183,10 +291,28 @@ async def run_submission(
 
     total_available = len(imported_cases) if imported_cases else None
 
-    harness_source = build_harness(submitted_code, method_name, test_cases)
+    # Python embeds the cases in the source; every other language reads them
+    # from stdin, because only Python can be handed a value without being told
+    # its type first.
+    stdin = ""
+    if language == GRADING_LANGUAGE:
+        program = build_harness(submitted_code, method_name, test_cases)
+    else:
+        method, signature = grading_plan(problem, language)
+        try:
+            stdin = encode_cases(test_cases, signature.params)
+        except TypeError_ as exc:
+            return {
+                "status": "unsupported",
+                "passed": False,
+                "results": [],
+                "detail": f"Tandem could not hand this problem's inputs to {language}: {exc}. "
+                          "Switch the room to Python to submit it.",
+            }
+        program = build_program(language, submitted_code, method, signature)
 
     try:
-        run_result = await execute_code(harness_source, language=GRADING_LANGUAGE)
+        run_result = await execute_code(program, language=language, stdin=stdin)
     except ExecutionError as exc:
         return {"status": "failed", "passed": False, "results": [], "detail": str(exc)}
 

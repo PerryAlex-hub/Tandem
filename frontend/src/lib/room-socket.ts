@@ -347,6 +347,12 @@ export class RoomSocket {
         this.emit("language", frame.payload.language);
         break;
 
+      // The server speaks up when it changes something nobody asked it to --
+      // moving the room off a language that cannot grade the new problem.
+      case "notice":
+        this.emit("notice", { kind: frame.payload.kind, text: frame.payload.text });
+        break;
+
       // A newcomer gets a "hello" back; a hello does not get one in return,
       // which is what stops the greeting from echoing around the room.
       case "voice_join":

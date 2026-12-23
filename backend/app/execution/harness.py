@@ -16,6 +16,17 @@ Every line is one of:
 
 RESULT_PREFIX = "__TANDEM__"
 
+# LeetCode's Python starter code is annotated -- `def twoSum(self, nums:
+# List[int], target: int) -> List[int]` -- and its own judge has those names
+# already in scope. Ours did not, so submitting the starter code unchanged
+# raised NameError on line 1 and reported "your code produced no output" for
+# every case. One line, so a traceback's line numbers shift by one and no
+# more.
+_PRELUDE = (
+    "from typing import Any, Deque, Dict, List, Optional, Set, Tuple; "
+    "import bisect, collections, functools, heapq, itertools, math, random, re, string"
+)
+
 _DRIVER_TEMPLATE = '''
 
 import json as _tandem_json
@@ -54,4 +65,4 @@ def build_harness(submitted_code: str, method_name: str, test_cases: list[list])
         cases=[list(case) for case in test_cases],
         prefix=RESULT_PREFIX,
     )
-    return submitted_code.rstrip() + "\n" + driver
+    return _PRELUDE + "\n" + submitted_code.rstrip() + "\n" + driver

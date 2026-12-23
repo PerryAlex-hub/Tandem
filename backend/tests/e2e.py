@@ -542,6 +542,98 @@ async def main():
 
             await wsc.close(); C.close()
 
+        print("\n== grading in other languages ==")
+        # Valid Parentheses: one string in, a boolean out, and a correct
+        # solution in four languages that have nothing else in common.
+        lroom = (await c.post(f"{API}/rooms/")).json()["code"]
+        await c.post(f"{API}/rooms/{lroom}/join", json={"display_name": "Lang"})
+        vp = (await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 20})).json()
+
+        check("a problem lists the languages that can grade it",
+              len(vp["gradable_languages"]) >= 8 and "python" in vp["gradable_languages"],
+              vp["gradable_languages"])
+        check("the list is not just Python",
+              {"java", "go", "javascript"} <= set(vp["gradable_languages"]),
+              sorted(vp["gradable_languages"]))
+
+        SOLUTIONS = {
+            "go": """func isValid(s string) bool {
+	st := []byte{}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '(' || c == '[' || c == '{' {
+			st = append(st, c)
+		} else {
+			if len(st) == 0 { return false }
+			o := st[len(st)-1]; st = st[:len(st)-1]
+			if c == ')' && o != '(' { return false }
+			if c == ']' && o != '[' { return false }
+			if c == '}' && o != '{' { return false }
+		}
+	}
+	return len(st) == 0
+}""",
+            "javascript": """var isValid = function(s) {
+    const st = [], p = {')':'(', ']':'[', '}':'{'};
+    for (const c of s) {
+        if (c === '(' || c === '[' || c === '{') st.push(c);
+        else if (st.pop() !== p[c]) return false;
+    }
+    return st.length === 0;
+};""",
+            "ruby": """def is_valid(s)
+  st = []
+  p = { ')' => '(', ']' => '[', '}' => '{' }
+  s.each_char { |c| '([{'.include?(c) ? st.push(c) : (return false if st.pop != p[c]) }
+  st.empty?
+end""",
+        }
+        for lang, source in SOLUTIONS.items():
+            await c.post(f"{API}/rooms/{lroom}/language", json={"language": lang})
+            got = (await c.post(f"{API}/rooms/{lroom}/submit", json={"code": source})).json()
+            check(f"a correct {lang} solution passes every case",
+                  got["status"] == "graded" and got["passed"],
+                  f"{sum(1 for r in got['results'] if r['passed'])}/{len(got['results'])}")
+
+        # A wrong answer has to read as a wrong answer, not as a broken feature.
+        await c.post(f"{API}/rooms/{lroom}/language", json={"language": "go"})
+        wrong = (await c.post(f"{API}/rooms/{lroom}/submit",
+                              json={"code": "func isValid(s string) bool { return len(s)%2 == 0 }"})).json()
+        check("a wrong answer in another language is graded, not failed",
+              wrong["status"] == "graded" and not wrong["passed"]
+              and any(r["passed"] for r in wrong["results"]),
+              f"{sum(1 for r in wrong['results'] if r['passed'])}/{len(wrong['results'])}")
+
+        broken = (await c.post(f"{API}/rooms/{lroom}/submit",
+                               json={"code": "func isValid(s string) bool { not go }"})).json()
+        check("code that will not compile reports the compiler's words",
+              broken["status"] == "failed" and bool(broken.get("detail")),
+              (broken["status"], (broken.get("detail") or "")[:40]))
+
+        # The starter code LeetCode ships is annotated. Submitting it as-is
+        # used to raise NameError on line 1 and grade nothing.
+        await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 1})
+        await c.post(f"{API}/rooms/{lroom}/language", json={"language": "python"})
+        annotated = (await c.post(f"{API}/rooms/{lroom}/submit", json={"code": (
+            "class Solution:\n"
+            "    def twoSum(self, nums: List[int], target: int) -> List[int]:\n"
+            "        seen = {}\n"
+            "        for i, v in enumerate(nums):\n"
+            "            if target - v in seen: return [seen[target - v], i]\n"
+            "            seen[v] = i\n"
+            "        return []\n"
+        )})).json()
+        check("Python starter annotations do not break the harness",
+              annotated["status"] == "graded",
+              (annotated["status"], (annotated.get("detail") or "")[:50]))
+
+        # An in-place problem's answer is the mutated argument, which the
+        # imported cases record as null -- so everything would "pass".
+        inplace = (await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 75})).json()
+        check("an in-place problem is refused rather than passed for free",
+              not inplace["grading"]["supported"] and inplace["gradable_languages"] == [],
+              (inplace["title"], inplace["grading"]["reason"]))
+
         print("\n== meta ==")
         h = (await c.get(f"{API}/health")).json()
         check("health ok", h["status"]=="ok", h["checks"])
