@@ -25,16 +25,19 @@ from app.services.runners import ExecutionError, execute_code
 
 logger = logging.getLogger(__name__)
 
-# Run checks a handful, Submit checks a set worth trusting. Submit is capped
-# well below the number of cases stored: beyond about this many the extra
-# confidence is small and the wait stops being worth it. The cases dropped are
-# the tail, and the ones kept are the same ones every time, so two people
-# submitting the same code are graded on the same inputs.
+# Run checks a handful; Submit checks everything there is.
+#
+# Submit used to stop at 25 of the 60 cases stored, to keep the wait down.
+# Measured against the real runner, the whole set costs about 43 seconds
+# against 21 for a quarter of it -- the runner starts a process per case and
+# that is the floor, whatever the concurrency. Submit is the deliberate
+# action, and a verdict that skipped more than half the evidence is not worth
+# the twenty seconds it saved.
 RUN_SAMPLE_SIZE = 3
-SUBMIT_LIMIT = 25
 
-# How many cases are in flight at once.
-CONCURRENCY = 6
+# How many cases are in flight at once. Raising this past eight measured no
+# faster: the hosted runner, not the client, is the bottleneck.
+CONCURRENCY = 8
 
 
 def normalise(text: str) -> str:
@@ -111,7 +114,7 @@ async def run_contest_submission(
     # Truncated from the front, so a Run checks the same cases a Submit will
     # check first. A Run that passes and a Submit that fails then differ in how
     # far they got, never in what they ran.
-    selected = cases[: (limit if limit is not None else min(SUBMIT_LIMIT, available))]
+    selected = cases if limit is None else cases[:limit]
 
     gate = asyncio.Semaphore(CONCURRENCY)
     try:
