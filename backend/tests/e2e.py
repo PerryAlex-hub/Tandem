@@ -675,6 +675,15 @@ end""",
         check("an operation allowed in any order is not the answer",
               not answer_order_insensitive(
                   "<p>You may rearrange the columns in any order.</p>"))
+        # Accounts Merge: the previous sentence ends "in sorted order", and
+        # reading back past the full stop found "sorted" and called the whole
+        # thing an operation.
+        check("the sentence before does not decide this one",
+              answer_order_insensitive(
+                  "<p>The emails are in sorted order. The accounts themselves "
+                  "can be returned in any order.</p>"))
+        check("with any order you want reads the same as in any order",
+              answer_order_insensitive("<p>Return the names with any order you want.</p>"))
         check("an answer allowed in any order is read as such",
               answer_order_insensitive("<p>You may return the answer in any order.</p>"))
         check("several correct answers is read as such",

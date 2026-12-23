@@ -41,7 +41,9 @@ _AMBIGUOUS = re.compile(
     re.I,
 )
 
-_ANY_ORDER = re.compile(r"in any order", re.I)
+# "in any order", and the handful of problems that say "with any order you
+# want" instead.
+_ANY_ORDER = re.compile(r"(?:in|with) any order", re.I)
 
 # "in any order" only means the answer when the answer is what is being talked
 # about, so one of these has to appear just before it.
@@ -63,7 +65,14 @@ _OPERATION_WORD = re.compile(
 # "in any order that satisfies this condition" licenses only some orders, not
 # all of them, so the answer is still order-sensitive. Comparing such a problem
 # loosely would pass a wrong answer, which is worse than failing a right one.
-_QUALIFIED_ORDER = re.compile(r"in any order\s+(?:that|which|so|such)\b", re.I)
+_QUALIFIED_ORDER = re.compile(r"(?:in|with) any order\s+(?:that|which|so|such)\b", re.I)
+
+# Where the sentence holding "in any order" begins. The words before the
+# phrase decide what it is talking about, so they have to be its own words:
+# Accounts Merge says "the emails are in sorted order. The accounts themselves
+# can be returned in any order", and reading back past the full stop finds
+# "sorted" and concludes, wrongly, that the phrase is about an operation.
+_SENTENCE_START = re.compile(r"[.!?]")
 
 # How far back from "in any order" to look for the words above. One clause.
 _WINDOW = 70
@@ -88,7 +97,12 @@ def answer_order_insensitive(description_html: str | None) -> bool:
     for match in _ANY_ORDER.finditer(text):
         if _QUALIFIED_ORDER.match(text, match.start()):
             continue
-        window = text[max(0, match.start() - _WINDOW):match.start()]
+        start = max(0, match.start() - _WINDOW)
+        sentence = max(
+            (m.end() for m in _SENTENCE_START.finditer(text, start, match.start())),
+            default=start,
+        )
+        window = text[sentence:match.start()]
         if _ANSWER_WORD.search(window) and not _OPERATION_WORD.search(window):
             return True
     return False
