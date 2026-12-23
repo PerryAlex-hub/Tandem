@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoomSocket } from "../../lib/room-socket";
+import type { Problem } from "../../lib/types";
 import { IconButton, Label } from "../ui/primitives";
 import {
   ArrowIcon,
@@ -21,6 +22,7 @@ import {
   NoteIcon,
   ZoomInIcon,
   ZoomOutIcon,
+  WandIcon,
 } from "../ui/icons";
 import {
   BOARD_H,
@@ -48,6 +50,7 @@ import {
   badgeSize,
   framesSize,
   gridSize,
+  shapeBounds,
   hitTest,
   tableSize,
   isShapeKey,
@@ -57,6 +60,7 @@ import {
   withCellText,
 } from "./shapes";
 import { RECIPES, type Structure, build } from "./builders";
+import { buildDiagram, planDiagram } from "./fromProblem";
 import "./Whiteboard.css";
 
 const TOOLS: { id: Tool; label: string; icon: typeof PenIcon; hint: string }[] = [
@@ -153,7 +157,18 @@ interface Editing {
  * viewport. Structures are mostly not drawn by hand: the Insert panel takes
  * the notation a problem already gives you and lays the whole thing out.
  */
-export function Whiteboard({ socket }: { socket: RoomSocket }) {
+export function Whiteboard({
+  socket,
+  problem,
+  onContest,
+}: {
+  socket: RoomSocket;
+  /** The problem the room is on, so the board can lay it out unprompted. */
+  problem: Problem | null;
+  /** Whether the room is on a contest problem instead, which has no
+   *  machine-readable example to lay out -- only prose and a sample file. */
+  onContest: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -456,6 +471,54 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
     });
 
     mineRef.current.push(result.shapes.map((shape) => shape.id));
+    setCanUndo(true);
+    setBuildError(null);
+    setInsertOpen(false);
+    wantsFit.current = true;
+  }
+
+  /* Lay the current problem's worked example out as structures.
+   *
+   * The board could already draw any of these; what it could not do was work
+   * out which ones the problem called for, which is the part that costs you
+   * your train of thought right when you have one. */
+  function insertFromProblem() {
+    const wrap = wrapRef.current;
+    if (!wrap || !problem) return;
+
+    const plan = planDiagram(problem);
+    if (plan.reason) {
+      setBuildError(plan.reason);
+      return;
+    }
+
+    const rect = wrap.getBoundingClientRect();
+    const { scale, tx, ty } = viewRef.current;
+
+    // Below whatever is already drawn, rather than on top of it: pressing this
+    // twice, or pressing it on a board someone has been working on, should add
+    // to the board and not bury it.
+    const existing = shapeBounds(scene.shapes);
+    const origin = existing
+      ? { x: existing.x, y: existing.y + existing.h + 90 }
+      : { x: (rect.width * 0.18 - tx) / scale, y: (rect.height * 0.18 - ty) / scale };
+
+    const shapes = buildDiagram(plan, {
+      ...origin,
+      author: socket.participantId,
+      width,
+    });
+
+    if (!shapes.length) {
+      setBuildError("Could not read this problem's example.");
+      return;
+    }
+
+    socket.boardDoc.transact(() => {
+      for (const shape of shapes) socket.boardObjects.set(shape.id, JSON.stringify(shape));
+    });
+
+    mineRef.current.push(shapes.map((shape) => shape.id));
     setCanUndo(true);
     setBuildError(null);
     setInsertOpen(false);
@@ -1331,6 +1394,31 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
               </button>
             </header>
 
+            {/* The shortcut past all of this: the problem already contains a
+                worked example, so there is rarely a reason to retype it. */}
+            <button
+              type="button"
+              className="board__fromproblem"
+              onClick={insertFromProblem}
+              disabled={!problem}
+              title={
+                problem
+                  ? `Lay out ${problem.title} from its own example`
+                  : onContest
+                    ? "A Codeforces problem states its example as prose, which Tandem cannot lay out. Build one by hand below."
+                    : "Pick a problem first"
+              }
+            >
+              <WandIcon />
+              <span>{problem ? `Draw ${problem.title}` : "Draw the problem"}</span>
+            </button>
+
+            <div className="board__or">
+              <span className="hair-t" />
+              <Label>or build one by hand</Label>
+              <span className="hair-t" />
+            </div>
+
             <div className="board__recipes">
               {RECIPES.map((item) => (
                 <button
@@ -1393,11 +1481,30 @@ export function Whiteboard({ socket }: { socket: RoomSocket }) {
         {!scene.shapes.length && !insertOpen && (
           <div className="board__hint">
             <Label>Draw to explain</Label>
-            <p>
-              Paste the problem's own notation into <strong>Insert</strong> and it lays out the tree,
-              list, graph or grid for you. Then annotate: <kbd>G</kbd> labels a cell, <kbd>M</kbd>{" "}
-              shades one.
-            </p>
+            {problem ? (
+              <>
+                <p>
+                  Start from the problem itself — this lays out {problem.title}&rsquo;s own example as
+                  the structures it is made of, ready to mark up.
+                </p>
+                <button type="button" className="board__hintaction" onClick={insertFromProblem}>
+                  <WandIcon />
+                  <span>Draw {problem.title}</span>
+                </button>
+                <p className="board__hintsmall">
+                  Or open <strong>Insert</strong> to build one by hand. Then annotate:{" "}
+                  <kbd>G</kbd> labels a cell, <kbd>M</kbd> shades one, <kbd>S</kbd> adds a note.
+                </p>
+              </>
+            ) : (
+              <p>
+                {onContest
+                  ? "A Codeforces problem states its example as prose, so there is nothing to lay out automatically. "
+                  : "Pick a problem and this will lay out its example for you. "}
+                Paste your own notation into <strong>Insert</strong> — a tree, list, graph or grid.
+                Then annotate: <kbd>G</kbd> labels a cell, <kbd>M</kbd> shades one.
+              </p>
+            )}
           </div>
         )}
 
@@ -1440,90 +1547,7 @@ const EMPTY_VIEW = {
 };
 
 function contentBounds(scene: Scene): { x: number; y: number; w: number; h: number } {
-  if (!scene.shapes.length) return EMPTY_VIEW;
-
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-
-  const add = (x: number, y: number) => {
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
-  };
-
-  for (const shape of scene.shapes) {
-    switch (shape.kind) {
-      case "path":
-        for (let i = 0; i < shape.points.length; i += 2) add(shape.points[i]!, shape.points[i + 1]!);
-        break;
-      case "arrow":
-        add(shape.x1, shape.y1);
-        add(shape.x2, shape.y2);
-        break;
-      case "rect":
-      case "ellipse":
-        add(shape.x, shape.y);
-        add(shape.x + shape.w, shape.y + shape.h);
-        break;
-      case "node":
-        add(shape.x - shape.r, shape.y - shape.r);
-        add(shape.x + shape.r, shape.y + shape.r);
-        break;
-      case "array":
-      case "matrix": {
-        const { w, h } = gridSize(shape);
-        // A DP table's axis labels sit outside the grid on two sides, so they
-        // have to be counted or fitting the view clips them.
-        const labelled = shape.kind === "matrix" && !!shape.colLabels?.length;
-        add(shape.x - (labelled ? shape.cell * 0.9 : 0), shape.y - shape.cell * (labelled ? 0.95 : 0.4));
-        // Room for the index rail and any pointers hanging below.
-        add(shape.x + w, shape.y + h + shape.cell * 0.9);
-        break;
-      }
-      case "frames": {
-        const { w, h } = framesSize(shape);
-        add(shape.x, shape.y - 22);
-        add(shape.x + w, shape.y + h);
-        break;
-      }
-      case "table": {
-        const { w, h } = tableSize(shape);
-        add(shape.x, shape.y - 22);
-        add(shape.x + w, shape.y + h);
-        break;
-      }
-      case "note":
-        add(shape.x, shape.y);
-        add(shape.x + shape.w, shape.y + shape.h);
-        break;
-      case "badge":
-        add(shape.x, shape.y);
-        // Wider than it measures, which only ever errs toward showing it all.
-        add(shape.x + 11 * Math.max(shape.time.length, shape.space.length) + 82, shape.y + 46);
-        break;
-      case "text":
-        add(shape.x, shape.y);
-        add(shape.x + shape.text.length * shape.size * 0.6, shape.y + shape.size * 1.4);
-        break;
-      // Both are drawn relative to something else that is already counted.
-      case "edge":
-      case "pointer":
-        break;
-      default: {
-        /* Adding a shape kind and forgetting it here is invisible until
-           someone presses Fit and their work scrolls off screen. This turns
-           that into a compile error. */
-        const unreachable: never = shape;
-        void unreachable;
-      }
-    }
-  }
-
-  if (!Number.isFinite(minX)) return EMPTY_VIEW;
-  return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  return shapeBounds(scene.shapes) ?? EMPTY_VIEW;
 }
 
 /* The dot grid is painted in screen space rather than board space, so the dots

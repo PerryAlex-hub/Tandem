@@ -696,7 +696,7 @@ function RoomWorkspace({
                     actions={<SoloButton pane="board" hidden={hidden} onSolo={soloPane} />}
                   >
                     {sideTab === "board" ? (
-                      <Whiteboard socket={socket} />
+                      <Whiteboard socket={socket} problem={problem} onContest={Boolean(contestProblem)} />
                     ) : (
                       <ChatPane messages={chat} onSend={(text) => socket.sendChat(text)} disabled={offline} />
                     )}

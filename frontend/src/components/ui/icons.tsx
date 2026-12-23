@@ -262,3 +262,12 @@ export const ClockIcon = ({ className }: IconProps) => (
     <path d="M8 4.75V8l2.25 1.75" />
   </svg>
 );
+
+/* Three strokes radiating from a point: the mark for "work this out for me",
+   without borrowing anyone's sparkle. */
+export const WandIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className}>
+    <path d="M9.5 2.5 2.5 9.5l4 4 7-7z" />
+    <path d="M11 1v2.5M14.5 4.5H13M13.6 1.9l-1.1 1.1" />
+  </svg>
+);

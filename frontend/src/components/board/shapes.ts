@@ -1158,3 +1158,105 @@ function distanceToSegment(px: number, py: number, x1: number, y1: number, x2: n
   const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lengthSquared));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
+
+
+/* ── Measuring ───────────────────────────────────────────────────────────── */
+
+export interface Bounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The smallest rectangle containing every shape, or null for none.
+ *
+ *  Used both to fit the view to the drawing and to stack a generated
+ *  diagram's parts without overlapping them, which is why it lives here
+ *  rather than in the canvas. */
+export function shapeBounds(shapes: Shape[]): Bounds | null {
+  if (!shapes.length) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const add = (x: number, y: number) => {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  };
+
+  for (const shape of shapes) {
+    switch (shape.kind) {
+      case "path":
+        for (let i = 0; i < shape.points.length; i += 2) add(shape.points[i]!, shape.points[i + 1]!);
+        break;
+      case "arrow":
+        add(shape.x1, shape.y1);
+        add(shape.x2, shape.y2);
+        break;
+      case "rect":
+      case "ellipse":
+        add(shape.x, shape.y);
+        add(shape.x + shape.w, shape.y + shape.h);
+        break;
+      case "node":
+        add(shape.x - shape.r, shape.y - shape.r);
+        add(shape.x + shape.r, shape.y + shape.r);
+        break;
+      case "array":
+      case "matrix": {
+        const { w, h } = gridSize(shape);
+        // A DP table's axis labels sit outside the grid on two sides, so they
+        // have to be counted or fitting the view clips them.
+        const labelled = shape.kind === "matrix" && !!shape.colLabels?.length;
+        add(shape.x - (labelled ? shape.cell * 0.9 : 0), shape.y - shape.cell * (labelled ? 0.95 : 0.4));
+        // Room for the index rail and any pointers hanging below.
+        add(shape.x + w, shape.y + h + shape.cell * 0.9);
+        break;
+      }
+      case "frames": {
+        const { w, h } = framesSize(shape);
+        add(shape.x, shape.y - 22);
+        add(shape.x + w, shape.y + h);
+        break;
+      }
+      case "table": {
+        const { w, h } = tableSize(shape);
+        add(shape.x, shape.y - 22);
+        add(shape.x + w, shape.y + h);
+        break;
+      }
+      case "note":
+        add(shape.x, shape.y);
+        add(shape.x + shape.w, shape.y + shape.h);
+        break;
+      case "badge":
+        add(shape.x, shape.y);
+        // Wider than it measures, which only ever errs toward showing it all.
+        add(shape.x + 11 * Math.max(shape.time.length, shape.space.length) + 82, shape.y + 46);
+        break;
+      case "text":
+        add(shape.x, shape.y);
+        add(shape.x + shape.text.length * shape.size * 0.6, shape.y + shape.size * 1.4);
+        break;
+      // Both are drawn relative to something else that is already counted.
+      case "edge":
+      case "pointer":
+        break;
+      default: {
+        /* Adding a shape kind and forgetting it here is invisible until
+           someone presses Fit and their work scrolls off screen. This turns
+           that into a compile error. */
+        const unreachable: never = shape;
+        void unreachable;
+      }
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+}
