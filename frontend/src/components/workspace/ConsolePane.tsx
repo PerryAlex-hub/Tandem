@@ -32,29 +32,46 @@ function formatInput(input: unknown): string {
 
 /* ── Run output ──────────────────────────────────────────────────────────── */
 
-export function RunOutput({ result, pending }: { result: RunResult | null; pending: boolean }) {
+export function RunOutput({
+  result,
+  pending,
+  heading = null,
+}: {
+  result: RunResult | null;
+  pending: boolean;
+  /* Set when the output came from a test run rather than a plain execution.
+     That run exits through the harness, so its exit code says nothing about
+     the submitted code and is left off. */
+  heading?: string | null;
+}) {
   if (pending) return <ConsoleBusy label="Running" />;
 
   if (!result) {
     return (
       <EmptyState
         title="Nothing run yet"
-        body="Run executes your code with the input you give it and shows the raw output. It works for every problem."
+        body="Whatever your code prints shows up here — print, console.log, System.out.println, whichever your language uses. Run, or give it your own input first."
       />
     );
   }
 
-  const failed = result.timed_out || (result.exit_code !== 0 && result.exit_code !== null);
+  const failed = !heading && (result.timed_out || (result.exit_code !== 0 && result.exit_code !== null));
 
   return (
     <div className="console">
       <div className="console__summary" data-tone={failed ? "fail" : "pass"}>
         <span className="console__verdict">
-          {result.timed_out ? "Timed out" : result.exit_code === 0 ? "Exited cleanly" : "Exited with an error"}
+          {heading
+            ? heading
+            : result.timed_out
+              ? "Timed out"
+              : result.exit_code === 0
+                ? "Exited cleanly"
+                : "Exited with an error"}
         </span>
         <span className="console__meta">
           <Tag>{result.language}</Tag>
-          <span className="label tnum">exit {result.exit_code ?? "—"}</span>
+          {!heading && <span className="label tnum">exit {result.exit_code ?? "—"}</span>}
           {result.signal && <span className="label">{result.signal}</span>}
         </span>
       </div>
@@ -65,7 +82,11 @@ export function RunOutput({ result, pending }: { result: RunResult | null; pendi
         </p>
       )}
 
-      <Stream label="stdout" text={result.stdout} empty="No output" />
+      <Stream
+        label="stdout"
+        text={result.stdout}
+        empty="Your code printed nothing."
+      />
       {result.stderr.trim() && <Stream label="stderr" text={result.stderr} tone="fail" />}
     </div>
   );

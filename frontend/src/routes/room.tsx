@@ -8,7 +8,7 @@ import { clearSeat, readRememberedName, readSeat, rememberName, writeSeat } from
 import { useRoomSocket } from "../hooks/useRoomSocket";
 import { extensionFor, languageLabel, starterFor } from "../lib/languages";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import type { Problem } from "../lib/types";
+import type { Problem, RunResult } from "../lib/types";
 import { Button, EmptyState, Field, IconButton, Input, Label, Panel, Spinner, Tabs } from "../components/ui/primitives";
 import { Split } from "../components/ui/Split";
 import {
@@ -465,6 +465,45 @@ function RoomWorkspace({
 
   const failedCount = lastSubmission?.results.filter((r) => !r.passed).length ?? 0;
 
+  /* What the program itself printed, from whichever run produced it last.
+
+     Running the test cases executes the code just as plain Run does, so it
+     captures print, console.log and the rest the same way. Showing only plain
+     Run's output meant that on any gradable problem -- which is most of them
+     -- the Output tab stayed empty however much the code printed, because the
+     Run button runs the cases instead. Both results are broadcast, so
+     following the newer one keeps the panel the same for everyone. */
+  const [outputFrom, setOutputFrom] = useState<"run" | "tests">("run");
+  useEffect(() => {
+    if (lastRun) setOutputFrom("run");
+  }, [lastRun]);
+  useEffect(() => {
+    if (lastSubmission) setOutputFrom("tests");
+  }, [lastSubmission]);
+
+  const programOutput = useMemo<RunResult | null>(() => {
+    if (outputFrom === "run" || !lastSubmission) return lastRun;
+    return {
+      language,
+      stdout: lastSubmission.stdout ?? "",
+      stderr: lastSubmission.stderr ?? "",
+      // The harness owns the exit, not the submitted code, so there is no
+      // exit code here that would mean anything.
+      exit_code: null,
+      signal: null,
+      timed_out: false,
+    };
+  }, [outputFrom, lastRun, lastSubmission, language]);
+
+  const outputHeading =
+    outputFrom === "tests" && lastSubmission
+      ? `While ${lastSubmission.kind === "submit" ? "submitting" : "running the tests"}`
+      : null;
+
+  const hasOutput = Boolean(
+    programOutput && (programOutput.stdout.trim() || programOutput.stderr.trim()),
+  );
+
   return (
     <div className="room">
       <TopBar
@@ -599,7 +638,7 @@ function RoomWorkspace({
                               disabled={offline || run.isPending || runTests.isPending}
                               title={
                                 gradable
-                                  ? `Run the first ${RUN_SAMPLE} test cases (Ctrl/Cmd + Enter)`
+                                  ? `Run the first ${RUN_SAMPLE} test cases; anything you print shows in Output (Ctrl/Cmd + Enter)`
                                   : "Run your code with your own input (Ctrl/Cmd + Enter)"
                               }
                             >
@@ -637,11 +676,30 @@ function RoomWorkspace({
                           />
                           {showStdin && (
                             <div className="room__stdin hair-t">
-                              <Label>Standard input</Label>
+                              <div className="room__stdinhead">
+                                <Label>Standard input</Label>
+                                {/* Grading feeds the cases in itself and ignores
+                                    this box, so running with your own input has
+                                    to be its own action rather than a side
+                                    effect of Run. */}
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    setConsoleTab("run");
+                                    run.mutate();
+                                  }}
+                                  loading={run.isPending}
+                                  disabled={offline || run.isPending}
+                                  title="Execute your code with this input and show what it prints"
+                                >
+                                  <PlayIcon />
+                                  Run with this input
+                                </Button>
+                              </div>
                               <textarea
                                 value={stdin}
                                 onChange={(event) => setStdin(event.target.value)}
-                                placeholder="Fed to your program on stdin when you press Run."
+                                placeholder="Handed to your program on stdin. Whatever it prints lands in Output."
                                 spellCheck={false}
                                 rows={3}
                               />
@@ -656,7 +714,7 @@ function RoomWorkspace({
                           <Tabs
                             tabs={[
                               { id: "tests", label: "Tests", badge: failedCount || undefined },
-                              { id: "run", label: "Output" },
+                              { id: "run", label: "Output", badge: hasOutput ? "•" : undefined },
                             ]}
                             value={consoleTab}
                             onChange={setConsoleTab}
@@ -667,7 +725,11 @@ function RoomWorkspace({
                       >
                         <div className="room__console scroll-y">
                           {consoleTab === "run" ? (
-                            <RunOutput result={lastRun} pending={run.isPending} />
+                            <RunOutput
+                              result={programOutput}
+                              pending={run.isPending || runTests.isPending}
+                              heading={outputHeading}
+                            />
                           ) : (
                             <SubmissionOutput
                               result={lastSubmission}

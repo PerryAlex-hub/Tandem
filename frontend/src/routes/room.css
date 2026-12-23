@@ -154,6 +154,15 @@
   background: var(--bg-raised);
 }
 
+/* The label and the run action share a line, so the box keeps the height it
+   had before the button was added. */
+.room__stdinhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
 .room__stdin textarea {
   width: 100%;
   border: var(--hair) solid var(--line-strong);

@@ -660,6 +660,54 @@ end""",
               not inplace["grading"]["supported"] and inplace["gradable_languages"] == [],
               (inplace["title"], inplace["grading"]["reason"]))
 
+        print("\n== your own output comes back ==")
+
+        # Whatever the code prints has to survive the run and come back
+        # separately from the harness's own result lines, or the Output panel
+        # has nothing to show on a problem that grades.
+        await c.post(f"{API}/rooms/{lroom}/problem", json={"frontend_id": 20})
+
+        PRINTERS = {
+            "python": ("class Solution:\n"
+                       "    def isValid(self, s):\n"
+                       "        print('MARK', s)\n"
+                       "        return False\n"),
+            "javascript": ("var isValid = function(s) {\n"
+                           "  console.log('MARK', s);\n"
+                           "  return false;\n"
+                           "};\n"),
+            "go": ('func isValid(s string) bool {\n'
+                   '\tfmt.Println("MARK", s)\n'
+                   '\treturn false\n'
+                   '}\n'),
+            "java": ("class Solution {\n"
+                     "    public boolean isValid(String s) {\n"
+                     "        System.out.println(\"MARK \" + s);\n"
+                     "        return false;\n"
+                     "    }\n"
+                     "}\n"),
+        }
+        for lang, source in PRINTERS.items():
+            await c.post(f"{API}/rooms/{lroom}/language", json={"language": lang})
+            out = (await c.post(f"{API}/rooms/{lroom}/run-tests", json={"code": source})).json()
+            printed = (out.get("stdout") or "")
+            check(f"a {lang} print reaches the output panel",
+                  "MARK" in printed, printed[:40].replace("\n", " "))
+            check(f"the {lang} result lines are not mixed into it",
+                  "__TANDEM__" not in printed, printed[:40].replace("\n", " "))
+
+        # Plain Run is the other path: the program gets stdin and whatever it
+        # prints comes straight back.
+        await c.post(f"{API}/rooms/{lroom}/language", json={"language": "python"})
+        plain = (await c.post(f"{API}/rooms/{lroom}/run", json={
+            "code": "import sys\nprint('echo:', sys.stdin.read().strip())\n",
+            "language": "python",
+            "stdin": "Perry",
+        })).json()
+        check("Run feeds stdin and returns what was printed",
+              "echo: Perry" in (plain.get("stdout") or ""),
+              (plain.get("stdout") or "")[:40])
+
         print("\n== what shape of answer a problem accepts ==")
         from app.services.answer_shape import (
             answer_is_ambiguous, answer_order_insensitive, canonical,
